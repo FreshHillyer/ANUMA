@@ -3,7 +3,7 @@
 **输入**：推理业务相关的关键拓扑，包含关键进程（线程）。
 
 **动作**：
-1. 使用系统只读命令做**系统状态验证与摘要**：
+1. 使用系统只读命令做**系统状态验证与摘要**，这些信息需要并行进行采集：
    - `mpstat -p <pids> 1`查看各CPU使用率
    - `cat /sys/devices/virtual/workqueue/dev<id>_sq_send_wq/cpumask`查看NPU的CANN驱动CPU分布
    - `perf stat -e LLC-load,LLC-load-misses -p <pids>` 采集LLC-load/LLC-load-misses 的数目
@@ -13,7 +13,6 @@
    - `npu-smi info -t topo` 查看NPU的卡和NUMA的拓扑亲和
    - `lscpu`（CPU/NUMA 拓扑）查看系统资源拓扑
    - `top -bn1` 或 `ps`（进程（线程） CPU 占用）、`cat /proc/loadavg`（负载）
-
    - 其他你认为可能影响性能表现的信息
    
 2. 分析当前的 **业务热点进程（线程）信息**，着重分析其中的潜在瓶颈，包括但不限于

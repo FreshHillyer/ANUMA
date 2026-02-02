@@ -5,23 +5,23 @@ description: Collects business topology via external API, combines AI inference 
 
 # Inference Core Binding Optimization
 
-Implements the full workflow: "Collect Business Topology → Hotspot and State Analysis → Generate Core Binding Strategy → Apply Binding → Output Optimization Results." Topology comes from an external API (nodes, edges, attributes), framework information from conversation or web content, and binding is executed and verified by the agent.
+Implements the complete workflow of "collect business topology → perform hotspot and state analysis → generate core binding strategy → execute binding → output optimization results". The topology comes from an external API (nodes, edges, attributes), framework information from conversations or web pages, and binding is executed and validated by the agent.
 
-See [reference.md](reference.md) for detailed API specifications, binding commands, and report structures.
+<!-- For detailed API specifications, binding commands, and report structure, see [reference.md](reference.md). -->
 
 ---
 
 ## When to Use
 
-- When the user mentions business topology, core binding, inference optimization, hotspot processes, taskset, numactl, or ANUMA inference optimization.
-- When hotspot identification and CPU/NUMA core-binding strategy generation/application are needed based on the process tree and business topology graph.
+- User mentions business topology, core binding, inference optimization, hotspot processes (threads), taskset, numactl, or ANUMA inference optimization.
+- When it is necessary to identify hotspots and generate/execute CPU/NUMA core binding strategies based on the process (thread) tree and relationship graph.
 
 ---
 
-## Prerequisites & Configuration
+## Prerequisites & Setup
 
-- **Topology API**: Base URL and authentication (such as Bearer token or API Key) should be provided by the user in the conversation, or read from environment variables (such as `ANUMA_TOPOLOGY_API_URL`, `ANUMA_TOPOLOGY_API_KEY`). If the API response format differs from the node/edge/attribute template in the reference, users should provide field mapping details.
-- **Environment**: Target is Linux with NPU machine; requires `taskset`, `numactl`, `curl`, and `jq` (for API response parsing). Binding and verification actions are executed on the target machine.
+<!-- - **Topology API**: base URL and authentication (such as Bearer token, API Key) are provided by the user in the dialogue, or read from environment variables (such as `ANUMA_TOPOLOGY_API_URL`, `ANUMA_TOPOLOGY_API_KEY`). If the API return format differs from the reference examples, the user should provide mappings. -->
+- **Environment**: Target is Linux; requires `taskset`, `numactl`, `npu-smi`, `curl`, and `jq` (for parsing API responses). Core binding and validation are performed on the target machine.
 
 ---
 
@@ -29,125 +29,175 @@ See [reference.md](reference.md) for detailed API specifications, binding comman
 
 ### Step 1: Collect System Business Topology
 
-**Input**: Topology API base URL and authentication method (via conversation or environment/config).
+<!-- **Input**: Base URL of topology API, authentication (provided via dialogue or env/config).
 
 **Actions**:
-1. Call the external API to retrieve the process tree and business topology graph (GET or POST according to actual API).
-2. Parse the response into three sections: **nodes**, **edges**, and **attributes**. Nodes represent processes/entities (must include id, optional pid, name, type); edges are relationships (source, target, optional type); attributes are graph-level or node-level metadata.
-3. Store the structured topology as a local JSON file or in memory for use in Step 2.
+1. Call the external API to get process (thread) tree and relationship graph (GET or POST as per actual API).
+2. Parse the response into **nodes, edges, and attributes**: nodes are processes (threads)/entities (must include id, optionally pid, name, type); edges represent relationships (source, target, optionally type); attributes contain graph-level or node-level additional info.
+3. Save the structured topology as local JSON or retain in context for Step 2.
 
-**Output**: Structured topology data (nodes, edges, attributes). If API field names differ from the reference example, provide explicit mapping.
+**Output**: Structured topology data (nodes, edges, attributes). If the API field names differ from the reference, provide field mapping and explanation. -->
+
+**Action:** Use `scripts/get_topology.py` to read the topology information.
+
+**Output:** Comprehensive topology information
 
 ---
 
-### Step 2: Hotspot Identification & System State Analysis Report
+### Step 2: Identify Relevant Inference Hotspot Processes (Threads)
 
-**Input**: Step 1 topology data + Additional "AI Inference Framework Info".
+**Input:** Topology data from Step 1 + "additional AI inference framework info".
 
-**Ways to obtain framework info (choose one or combine):**
-- **Free-form text input**: Extract framework name, model name, QPS, known hotspot process names, roles (inference main process, preprocessing, auxiliary, etc.) from the conversation.
-- **Web page capture**: If a user provides a URL, use MCP or suitable tools to fetch the web content, extract critical information about inference deployment, binding suggestions, recommended CPU/NUMA configurations, and organize as a structured summary.
+**Ways to obtain framework info (choose one or combine both):**
+- **Plain text input:** Extract from user dialogue such as framework name, model name, QPS, known hotspot process (thread) names, roles (inference main process, thread/pre-processing/auxiliary), etc.
+- **Web scraping:** If the user provides a URL, use MCP or available tools to fetch the page content, extract key information relevant to inference deployment, core binding suggestions, and recommended CPU/NUMA, and organize it into a structured summary.
 
-**Actions**:
-1. Combine nodes, edges, and attributes from the topology to identify **business hotspot processes** related to inference (e.g., framework main process, high-CPU processes, key service processes).
-2. Use read-only system commands for basic state validation and summary: e.g., `lscpu` (CPU/NUMA topology), `top -bn1` or `ps` (process CPU usage), `cat /proc/loadavg` (system load), and `numactl -H` (if necessary). Combine these results with topology and framework info.
-3. Output a **hotspot process list** and **system state analysis report** using the template below.
+**Additional info:** Based on official vLLM docs, the LLM Engine’s process (thread) architecture at the system level is as follows:
+Key component process (thread) architecture:
+1. LLMEngine and AsyncLLMEngine:
+   - LLMEngine is a synchronous interface, communicating with the backend via EngineCoreClient
+   - AsyncLLMEngine is an asynchronous interface, designed for online service, using AsyncMPClient
+2. Worker process model:
+   - Uses "one process controls one accelerator device" model
+   - Each Worker is responsible for one GPU or other accelerator device
+3. Inter-process communication mechanism:
+   - Uses ZMQ (ZeroMQ) to transmit messages, using ROUTE
 
-**Output**: Hotspot process list + system state analysis report (markdown).
+**Actions:**
+1. Combine nodes, edges, and attributes in the topology to identify **business processes (threads)** and **related devices** relevant to inference.
+2. Output the **list of inference business processes (threads)** using the "System State Analysis Report Template" below.
 
-**System State Analysis Report Template**:
+**Output:** List of hotspot processes (threads).
+
+**System State Analysis Report Template:**
 
 ```markdown
 # System State Analysis Report
 
-## Business Hotspot Process List
-| PID | Process Name | Role/Reason |
-|-----|-------------|-------------|
-| ... | ...         | ...         |
+## Business Hotspot Process (Thread) List
+| PID | Process (Thread) Name | Role/Basis |
+|-----|----------------------|------------|
+| ... | ...                  | ...        |
 
-## System State Summary
-- Number of CPUs / NUMA nodes: (from lscpu)
-- Current load/key processes CPU usage: (from top/loadavg)
-- Brief conclusions, combining topology and framework information
 ```
 
 ---
 
-### Step 3: Core Binding Strategy Generation
+### Step 3: System Bottleneck Analysis
 
-**Input**: Hotspot process list & system state analysis report from Step 2.
+**Input:** The key inference topology from Step 2.
 
-**Actions**: Based on hotspot processes, CPU/NUMA topology, and inference workload characteristics, produce CPU affinity (taskset) or NUMA binding (numactl) recommendations for each key process. Differentiate between inference main process, data/preprocessing process, auxiliary process, and give isolation/affinity suggestions. Output an executable command list with execution order; for yet-to-be-started processes, provide startup command templates with taskset/numactl.
+**Actions:**
+1. Use read-only system commands to verify and summarize **system state**:
+   - `npu-smi info -t topo` to view NPU card and NUMA topology affinity
+   - `lscpu` (CPU/NUMA topology) to view system resource topology
+   - `top -bn1` or `ps` (process (thread) CPU usage), `cat /proc/loadavg` (system load)
+   - `perf` to collect LLC-load/LLC-load-misses
+   - `taskset -p` to check CPU affinity for specific processes (threads)
+   - Any other information you deem relevant to performance
 
-**Output**: List of executable binding commands + matching PIDs/process names + execution order/notes.
+2. Analyze the **current business hotspot process (thread) info**, focusing on potential bottlenecks including (but not limited to):
+   - Topology affinity misallocation causing reduced operator dispatch speed
+   - Excessive L3 cache contention leading to reduced memory access speed and too much inter-process/thread communication
+   - Major inter-process (thread) communication occurring between physically distant deployments (cross-P), reducing communication speed
+   - Over-concentration of bound threads on a few CPUs, causing high CPU usage/competition and reduced speed
+   - Excessive memory usage within a single NUMA node, leading to frequent memory swapping and degraded access speed
 
-**Core Binding Strategy Output Template**:
+**Output:** Hotspot process (thread) list + potential bottleneck analysis report (markdown).
+
+**Important notes:**
+1. In multi-worker parallel computing, the slowest worker determines overall latency.
+2. LLC cache misses have a major impact on memory access latency, and operator dispatch delay is extremely sensitive to the corresponding thread.
+3. Operator dispatch threads are highly sensitive to NPU affinity; affinity deployment improves dispatch speed.
+4. Thread-level binding enables better use of L1/L2 cache.
+
+**System State Analysis Report Template:**
 
 ```markdown
-# Core Binding Strategy
+# System State Analysis Report
 
-## Running Processes
-| Process/PID | Recommended Command |
-|-------------|--------------------|
-| ...         | taskset -cp <cpu_list> <pid> |
+## Business Hotspot Process (Thread) List
+| PID | Process (Thread) Name | Role/Basis | Details |
+|-----|----------------------|------------|---------|
+| ... | ...                  | ...        |         |
 
-## Not Yet Started Processes (Startup Command Template)
-`taskset -c <cpu_list> <command>` or `numactl -N <n> -m <n> <command>`
+## Potential Bottleneck Analysis Report
+```
 
-## Execution Order & Notes
+---
+
+### Step 4: Generate Core-Binding Strategy
+
+**Input:** Hotspot process (thread) list and system state analysis report from Step 2.
+
+**Action:** Based on the hotspot processes (threads) and potential bottlenecks, give CPU affinity (`taskset`) or NUMA binding (`numactl`) recommendations for each key **thread**. Output an executable command list and describe the execution order and key notes.
+
+**Output:** Executable core-binding command list + applicable PID/process (thread) names + execution order and notes.
+
+**Core-Binding Strategy Output Template:**
+
+```markdown
+# Core-Binding Strategy
+
+## Running Processes (Threads)
+| Process (Thread)/PID | Suggested Command |
+|----------------------|------------------|
+| ...                  | taskset -cp <cpu_list> <pid> |
+
+## Execution Order and Notes
 ...
 ```
 
 ---
 
-### Step 4: Strategy Application
+### Step 5: Implement Core-Binding Strategy
 
-**Actions**:
-1. Execute the commands generated in Step 3 **one by one** (taskset for running processes; for unstarted processes, execute using the startup template manually or via script).
-2. **Verification**: For processes set with new affinity, run `taskset -p <pid>` or inspect `Cpus_allowed`/`Mems_allowed` in `/proc/<pid>/status` to confirm alignment with the strategy.
-3. If any command fails: record the failed command and the error message, continue with the rest, and summarize failures in the Step 5 report.
+**Actions:**
+1. Execute the commands generated in Step 3 **one by one** (use `taskset` for running processes/threads).
+2. **Verification:** For processes/threads that have been set, execute `taskset -p <pid>` or check `/proc/<pid>/status` for `Cpus_allowed`/`Mems_allowed` to ensure they match the strategy.
+3. If a command fails: record the failed command and error message, continue with remaining commands, and summarize failures in the Step 5 report.
 
 ---
 
-### Step 5: Output Optimized Results
+### Step 6: Output Post-Optimization Results
 
-**Actions**: Use the following "Optimization Results Report Template" to summarize the pre-binding state, applied strategy, post-binding verification, and any failures. If pre/post binding performance metrics are available, fill in the "Performance Comparison" section.
+**Action:** Use the "Optimization Result Report Template" below to summarize the pre-binding state, executed strategy, post-binding verification, and failures; if available, include a "Performance Comparison" section for before-and-after metrics.
 
-**Output**: Optimization results report (markdown) as the deliverable for this skill run.
+**Output:** Optimization result report (markdown) as the output deliverable for this skill.
 
-**Optimization Results Report Template**:
+**Optimization Result Report Template:**
 
 ```markdown
-# Inference Core Binding Optimization Result Report
+# Inference Core-Binding Optimization Result Report
 
 ## Before Binding
-- Hotspot process list: (same as Step 2)
+- Hotspot process (thread) list: (same as Step 2)
 - CPU/NUMA state summary: (if available)
 
-## Applied Core Binding Strategy
-- Command list and execution status (success/failure)
+## Executed Core-Binding Strategy
+- List of commands and results (success/failure)
 
 ## Post-Binding Verification
-| Process/PID | Expected CPU/NUMA | Actual (taskset/proc) | Match?   |
-|-------------|-------------------|-----------------------|----------|
-| ...         | ...               | ...                   | Yes/No   |
+| Process (Thread)/PID | Expected CPU/NUMA | Actual (taskset/proc) | Match? |
+|----------------------|-------------------|----------------------|--------|
+| ...                  | ...               | ...                  | Y/N    |
 
 ## Failures (if any)
-- Command and error messages
+- Command, error message
 
 ## Performance Comparison (optional)
-- Before/After binding key metrics (provided by user or monitoring)
+- Metrics before and after binding (as provided by user or monitoring)
 ```
 
 ---
 
-## Terms and Consistency
+## Terminology & Consistency
 
-Throughout the document, use these terms consistently: **business topology**, **hotspot process**, **core binding strategy**, **apply/verify**. Aligns with ANUMA's "A+K Resource Affinity Isolation Optimization" terminology.
+Use throughout: **business topology**, **hotspot process (thread)**, **core-binding strategy**, **execution/verification**. Align with ANUMA's terminology "A+K resource affinity and isolation optimization".
 
 ---
 
-## Further Extensions
+## Possible Extensions
 
-- Add scripts under `scripts/` to wrap topology API calls and parsing (see reference.md).
-- For strategy rollback, save the original affinity settings before applying binding, and specify rollback command standards in the reference.
+- Add scripts under `scripts/` to encapsulate topology API calls and parsing (see reference.md).
+- If rollback is needed, save the original affinity info before applying binding, and add rollback command specifications in the reference.

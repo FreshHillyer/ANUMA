@@ -3,201 +3,175 @@ name: inference-core-binding-optimization
 description: Collects business topology via external API, combines AI inference framework info for hotspot process identification and system state analysis, generates and applies CPU/NUMA core-binding strategy with verification. Use when the user mentions business topology, core binding, inference optimization, hotspot processes, taskset, numactl, or ANUMA inference optimization.
 ---
 
-# Inference Core Binding Optimization
+# 推理绑核优化
 
-Implements the complete workflow of "collect business topology → perform hotspot and state analysis → generate core binding strategy → execute binding → output optimization results". The topology comes from an external API (nodes, edges, attributes), framework information from conversations or web pages, and binding is executed and validated by the agent.
+实现「采集业务拓扑 → 热点与状态分析 → 生成绑核策略 → 实施绑核 → 输出优化结果」的完整工作流。拓扑来自外部 API（点、边、属性），框架信息来自对话或网页，绑核由 agent 执行并验证。
 
-<!-- For detailed API specifications, binding commands, and report structure, see [reference.md](reference.md). -->
-
----
-
-## When to Use
-
-- User mentions business topology, core binding, inference optimization, hotspot processes (threads), taskset, numactl, or ANUMA inference optimization.
-- When it is necessary to identify hotspots and generate/execute CPU/NUMA core binding strategies based on the process (thread) tree and relationship graph.
+<!-- 详细 API 约定、绑核命令与报告结构见 [reference.md](reference.md)。 -->
 
 ---
 
-## Prerequisites & Setup
+## 何时使用
 
-<!-- - **Topology API**: base URL and authentication (such as Bearer token, API Key) are provided by the user in the dialogue, or read from environment variables (such as `ANUMA_TOPOLOGY_API_URL`, `ANUMA_TOPOLOGY_API_KEY`). If the API return format differs from the reference examples, the user should provide mappings. -->
-- **Environment**: Target is Linux; requires `taskset`, `numactl`, `npu-smi`, `curl`, and `jq` (for parsing API responses). Core binding and validation are performed on the target machine.
-
----
-
-## Five-Step Workflow
-
-### Step 1: Collect System Business Topology
-
-<!-- **Input**: Base URL of topology API, authentication (provided via dialogue or env/config).
-
-**Actions**:
-1. Call the external API to get process (thread) tree and relationship graph (GET or POST as per actual API).
-2. Parse the response into **nodes, edges, and attributes**: nodes are processes (threads)/entities (must include id, optionally pid, name, type); edges represent relationships (source, target, optionally type); attributes contain graph-level or node-level additional info.
-3. Save the structured topology as local JSON or retain in context for Step 2.
-
-**Output**: Structured topology data (nodes, edges, attributes). If the API field names differ from the reference, provide field mapping and explanation. -->
-
-**Action:** Use `scripts/get_topology.py` to read the topology information.
-
-**Output:** Comprehensive topology information
+- 用户提及业务拓扑、绑核、推理优化、热点进程（线程）、taskset、numactl 或 ANUMA 推理优化。
+- 需要根据进程（线程）树与关系图做热点识别并生成/实施 CPU/NUMA 绑核策略时。
 
 ---
 
-### Step 2: Identify Relevant Inference Hotspot Processes (Threads)
+## 前置与配置
 
-**Input:** Topology data from Step 1 + "additional AI inference framework info".
+<!-- - **拓扑 API**：base URL 与认证（如 Bearer token、API Key）由用户在对话中提供，或从环境变量读取（如 `ANUMA_TOPOLOGY_API_URL`、`ANUMA_TOPOLOGY_API_KEY`）。若 API 返回格式与 reference 中的点/边/属性模板不一致，由用户补充说明。 -->
+- **环境**：目标为 Linux；需具备 `taskset`、`numactl`、`npu-smi`,`curl`、`jq`（用于解析 API 响应）。绑核与验证在目标机器上执行。
 
-**Ways to obtain framework info (choose one or combine both):**
-- **Plain text input:** Extract from user dialogue such as framework name, model name, QPS, known hotspot process (thread) names, roles (inference main process, thread/pre-processing/auxiliary), etc.
-- **Web scraping:** If the user provides a URL, use MCP or available tools to fetch the page content, extract key information relevant to inference deployment, core binding suggestions, and recommended CPU/NUMA, and organize it into a structured summary.
+---
 
-**Additional info:** Based on official vLLM docs, the LLM Engine’s process (thread) architecture at the system level is as follows:
-Key component process (thread) architecture:
-1. LLMEngine and AsyncLLMEngine:
-   - LLMEngine is a synchronous interface, communicating with the backend via EngineCoreClient
-   - AsyncLLMEngine is an asynchronous interface, designed for online service, using AsyncMPClient
-2. Worker process model:
-   - Uses "one process controls one accelerator device" model
-   - Each Worker is responsible for one GPU or other accelerator device
-3. Inter-process communication mechanism:
-   - Uses ZMQ (ZeroMQ) to transmit messages, using ROUTE
+## 五步工作流
 
-**Actions:**
-1. Combine nodes, edges, and attributes in the topology to identify **business processes (threads)** and **related devices** relevant to inference.
-2. Output the **list of inference business processes (threads)** using the "System State Analysis Report Template" below.
+### Step 1：采集系统业务拓扑
 
-**Output:** List of hotspot processes (threads).
+<!-- **输入**：拓扑 API 的 base URL、认证方式（对话或环境变量/配置）。
 
-**System State Analysis Report Template:**
+**动作**：
+1. 调用外部 API 获取进程（线程）树与关系图（GET 或 POST 按实际 API 约定）。
+2. 解析响应为**点（nodes）、边（edges）、属性（attributes）**三部分：点即进程（线程）/实体（至少含 id，可选 pid、name、type）；边即关系（source、target，可选 type）；属性为图级或节点级附加信息。
+3. 将结构化拓扑保存为本地 JSON 或保留在上下文中，供 Step 2 使用。
+
+**输出**：结构化拓扑数据（点、边、属性）。若 API 字段名与 reference 示例不同，做字段映射并注明。 -->
+
+**动作** 使用`scripts/get_topology.py` 读取拓扑信息。
+
+**输出**：全面的拓扑信息
+
+---
+
+### Step 2：推理相关热点进程（线程）识别
+
+**输入**：Step 1 的拓扑数据 + 「AI 推理框架额外信息」。
+
+**框架信息获取方式（二选一或组合）**：
+- **普通文本输入**：从用户对话中抽取框架名、模型名、QPS、已知热点进程（线程）名、角色（推理主进程、线程/预处理/辅助）等。
+- **网页信息抓取**：用户提供 URL 时，使用 MCP 或可用工具抓取该 URL 内容，提炼与推理部署、绑核建议、推荐 CPU/NUMA 相关的关键信息，整理为结构化摘要。
+
+**补充信息**：vLLM官方文档分析，vLLM的LLM Engine在系统层的进程（线程）架构设计如下：
+关键组件进程（线程）架构
+1. LLMEngine与AsyncLLMEngine：
+   - LLMEngine是同步接口，通过EngineCoreClient与后端通信
+   - AsyncLLMEngine是异步接口，专为在线服务设计，使用AsyncMPClient
+2. Worker进程模型：
+   - 采用"一个进程控制一个加速器设备"的模型
+   - 每个Worker负责一个GPU或其他加速器设备
+3. 进程间通信机制：
+   - 基于ZMQ(ZeroMQ)实现消息传递，使用ROUTE
+
+**动作**：
+1. 结合拓扑中的点、边与属性，识别与推理相关的**业务进程（线程）**和**相关设备**。
+2. 按下方「状态分析报告模板」输出**推理业务进程（线程）列表**。
+
+**输出**：热点进程（线程）列表。
+
+**状态分析报告模板**：
 
 ```markdown
-# System State Analysis Report
+# 系统状态分析报告
 
-## Business Hotspot Process (Thread) List
-| PID | Process (Thread) Name | Role/Basis |
-|-----|----------------------|------------|
-| ... | ...                  | ...        |
+## 业务热点进程（线程）列表
+| PID | 进程（线程）名 | 角色/依据 |
+|-----|--------|-----------|
+| ... | ...    | ...       |
 
 ```
 
 ---
 
-### Step 3: System Bottleneck Analysis
+### Step 3：系统瓶颈分析
 
-**Input:** The key inference topology from Step 2.
+**输入**：Step 2 的推理关键拓扑。详细 输入、动作、输出见 [bottleneck.md](bottleneck.md)。
 
-**Actions:**
-1. Use read-only system commands to verify and summarize **system state**:
-   - `npu-smi info -t topo` to view NPU card and NUMA topology affinity
-   - `lscpu` (CPU/NUMA topology) to view system resource topology
-   - `top -bn1` or `ps` (process (thread) CPU usage), `cat /proc/loadavg` (system load)
-   - `perf` to collect LLC-load/LLC-load-misses
-   - `taskset -p` to check CPU affinity for specific processes (threads)
-   - Any other information you deem relevant to performance
-
-2. Analyze the **current business hotspot process (thread) info**, focusing on potential bottlenecks including (but not limited to):
-   - Topology affinity misallocation causing reduced operator dispatch speed
-   - Excessive L3 cache contention leading to reduced memory access speed and too much inter-process/thread communication
-   - Major inter-process (thread) communication occurring between physically distant deployments (cross-P), reducing communication speed
-   - Over-concentration of bound threads on a few CPUs, causing high CPU usage/competition and reduced speed
-   - Excessive memory usage within a single NUMA node, leading to frequent memory swapping and degraded access speed
-
-**Output:** Hotspot process (thread) list + potential bottleneck analysis report (markdown).
-
-**Important notes:**
-1. In multi-worker parallel computing, the slowest worker determines overall latency.
-2. LLC cache misses have a major impact on memory access latency, and operator dispatch delay is extremely sensitive to the corresponding thread.
-3. Operator dispatch threads are highly sensitive to NPU affinity; affinity deployment improves dispatch speed.
-4. Thread-level binding enables better use of L1/L2 cache.
-
-**System State Analysis Report Template:**
-
+**输出**：
 ```markdown
-# System State Analysis Report
+# 系统状态分析报告
 
-## Business Hotspot Process (Thread) List
-| PID | Process (Thread) Name | Role/Basis | Details |
-|-----|----------------------|------------|---------|
-| ... | ...                  | ...        |         |
+## 业务热点进程（线程）列表
+| PID | 进程（线程）名 | 角色/依据 |  具体信息  |
+|-----|--------|-----------|-----｜
+| ... | ...    | ...       |     ｜
 
-## Potential Bottleneck Analysis Report
-```
+## 潜在瓶颈分析报告
 
 ---
 
-### Step 4: Generate Core-Binding Strategy
+### Step 4：生成绑核策略
 
-**Input:** Hotspot process (thread) list and system state analysis report from Step 2.
+**输入**：Step 2 的热点进程（线程）列表与系统状态分析报告。
 
-**Action:** Based on the hotspot processes (threads) and potential bottlenecks, give CPU affinity (`taskset`) or NUMA binding (`numactl`) recommendations for each key **thread**. Output an executable command list and describe the execution order and key notes.
+**动作**：根据热点进程（线程）、潜在瓶颈分析，为每个关键**线程**给出 CPU 亲和性（taskset）或 NUMA 绑定（numactl）建议。输出可执行命令列表及执行顺序。
 
-**Output:** Executable core-binding command list + applicable PID/process (thread) names + execution order and notes.
+**输出**：可执行的绑核命令列表 + 适用 PID/进程（线程）名 + 执行顺序与注意事项。
 
-**Core-Binding Strategy Output Template:**
+**绑核策略输出模板**：
 
 ```markdown
-# Core-Binding Strategy
+# 绑核策略
 
-## Running Processes (Threads)
-| Process (Thread)/PID | Suggested Command |
-|----------------------|------------------|
-| ...                  | taskset -cp <cpu_list> <pid> |
+## 已运行进程（线程）
+| 进程（线程）/PID | 建议命令 |
+|----------|----------|
+| ...      | taskset -cp <cpu_list> <pid> |
 
-## Execution Order and Notes
+## 执行顺序与注意事项
 ...
 ```
 
 ---
 
-### Step 5: Implement Core-Binding Strategy
+### Step 5：实施绑核策略
 
-**Actions:**
-1. Execute the commands generated in Step 3 **one by one** (use `taskset` for running processes/threads).
-2. **Verification:** For processes/threads that have been set, execute `taskset -p <pid>` or check `/proc/<pid>/status` for `Cpus_allowed`/`Mems_allowed` to ensure they match the strategy.
-3. If a command fails: record the failed command and error message, continue with remaining commands, and summarize failures in the Step 5 report.
+**动作**：
+1. 按 Step 3 生成的命令**逐条执行**（对已运行进程（线程）用 taskset）。
+2. **验证**：对已设置绑核的进程（线程）执行 `taskset -p <pid>` 或查看 `/proc/<pid>/status` 中的 `Cpus_allowed`/`Mems_allowed`，确认与策略一致。
+3. 某条命令失败时：记录失败命令与错误信息，继续其余命令；最后在 Step 5 报告中汇总失败项。
 
 ---
 
-### Step 6: Output Post-Optimization Results
+### Step 6：输出优化后结果
 
-**Action:** Use the "Optimization Result Report Template" below to summarize the pre-binding state, executed strategy, post-binding verification, and failures; if available, include a "Performance Comparison" section for before-and-after metrics.
+**动作**：按下方「优化结果报告模板」汇总绑核前状态、已执行策略、绑核后验证结果及失败项；若有绑核前后指标可填「性能对比」节。
 
-**Output:** Optimization result report (markdown) as the output deliverable for this skill.
+**输出**：优化结果报告（markdown），作为本次技能交付物。
 
-**Optimization Result Report Template:**
+**优化结果报告模板**：
 
 ```markdown
-# Inference Core-Binding Optimization Result Report
+# 推理绑核优化结果报告
 
-## Before Binding
-- Hotspot process (thread) list: (same as Step 2)
-- CPU/NUMA state summary: (if available)
+## 绑核前
+- 热点进程（线程）列表：（同 Step 2）
+- CPU/NUMA 状态摘要：（若有采集）
 
-## Executed Core-Binding Strategy
-- List of commands and results (success/failure)
+## 已执行绑核策略
+- 命令列表及执行结果（成功/失败）
 
-## Post-Binding Verification
-| Process (Thread)/PID | Expected CPU/NUMA | Actual (taskset/proc) | Match? |
-|----------------------|-------------------|----------------------|--------|
-| ...                  | ...               | ...                  | Y/N    |
+## 绑核后验证
+| 进程（线程）/PID | 预期 CPU/NUMA | 实际（taskset/proc） | 是否一致 |
+|----------|---------------|----------------------|----------|
+| ...      | ...           | ...                  | 是/否    |
 
-## Failures (if any)
-- Command, error message
+## 失败项（若有）
+- 命令、错误信息
 
-## Performance Comparison (optional)
-- Metrics before and after binding (as provided by user or monitoring)
+## 性能对比（可选）
+- 绑核前后指标（由用户或监控提供）
 ```
 
 ---
 
-## Terminology & Consistency
+## 术语与一致性
 
-Use throughout: **business topology**, **hotspot process (thread)**, **core-binding strategy**, **execution/verification**. Align with ANUMA's terminology "A+K resource affinity and isolation optimization".
+全文统一使用：**业务拓扑**、**热点进程（线程）**、**绑核策略**、**实施/验证**。与 ANUMA 的「A+K 资源亲和隔离优化」表述对齐。
 
 ---
 
-## Possible Extensions
+## 可后续扩展
 
-- Add scripts under `scripts/` to encapsulate topology API calls and parsing (see reference.md).
-- If rollback is needed, save the original affinity info before applying binding, and add rollback command specifications in the reference.
+- 在 `scripts/` 下添加脚本封装拓扑 API 调用与解析（见 reference.md）。
+- 若需回滚绑核，在实施前保存原始亲和性，并在 reference 中补充恢复命令规范。

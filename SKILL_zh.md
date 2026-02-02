@@ -29,14 +29,18 @@ description: Collects business topology via external API, combines AI inference 
 
 ### Step 1：采集系统业务拓扑
 
-**输入**：拓扑 API 的 base URL、认证方式（对话或环境变量/配置）。
+<!-- **输入**：拓扑 API 的 base URL、认证方式（对话或环境变量/配置）。
 
 **动作**：
 1. 调用外部 API 获取进程树与关系图（GET 或 POST 按实际 API 约定）。
 2. 解析响应为**点（nodes）、边（edges）、属性（attributes）**三部分：点即进程/实体（至少含 id，可选 pid、name、type）；边即关系（source、target，可选 type）；属性为图级或节点级附加信息。
 3. 将结构化拓扑保存为本地 JSON 或保留在上下文中，供 Step 2 使用。
 
-**输出**：结构化拓扑数据（点、边、属性）。若 API 字段名与 reference 示例不同，做字段映射并注明。
+**输出**：结构化拓扑数据（点、边、属性）。若 API 字段名与 reference 示例不同，做字段映射并注明。 -->
+
+**动作** 使用`scripts/get_topology.py` 读取压缩后的拓扑信息
+
+**输出**：压缩后的拓扑信息
 
 ---
 
@@ -48,8 +52,20 @@ description: Collects business topology via external API, combines AI inference 
 - **普通文本输入**：从用户对话中抽取框架名、模型名、QPS、已知热点进程名、角色（推理主进程/预处理/辅助）等。
 - **网页信息抓取**：用户提供 URL 时，使用 MCP 或可用工具抓取该 URL 内容，提炼与推理部署、绑核建议、推荐 CPU/NUMA 相关的关键信息，整理为结构化摘要。
 
+**补充信息**：vLLM官方文档分析，vLLM的LLM Engine在系统层的进程架构设计如下：
+关键组件进程架构
+1. LLMEngine与AsyncLLMEngine：
+   - LLMEngine是同步接口，通过EngineCoreClient与后端通信
+   - AsyncLLMEngine是异步接口，专为在线服务设计，使用AsyncMPClient
+2. Worker进程模型：
+   - 采用"一个进程控制一个加速器设备"的模型
+   - Worker进程数量 = tensor_parallel_size × pipeline_parallel_size
+   - 每个Worker负责一个GPU或其他加速器设备
+3. 进程间通信机制：
+   - 基于ZMQ(ZeroMQ)实现消息传递，使用ROUTE
+
 **动作**：
-1. 结合拓扑中的点、边与属性，识别与推理相关的**业务热点进程**（如框架主进程、高 CPU 进程、关键服务进程）。
+1. 结合拓扑中的点、边与属性，识别与推理相关的**业务热点进程**（如框架主进程、高 CPU 进程、关键服务进程、 高通信进程、高L3cache使用进程）。
 2. 使用系统只读命令做**系统状态验证与摘要**：如 `lscpu`（CPU/NUMA 拓扑）、`top -bn1` 或 `ps`（进程 CPU 占用）、`cat /proc/loadavg`（负载）、必要时 `numactl -H`。将结果与拓扑、框架信息结合。
 3. 按下方「状态分析报告模板」输出**业务热点进程列表**与**系统状态分析报告**。
 

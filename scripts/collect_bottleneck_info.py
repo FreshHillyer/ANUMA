@@ -371,62 +371,110 @@ def get_ps_thread_parsed(pid_tid_pairs):
 def get_npu_smi_topo_parsed():
     """
     npu-smi info -t topo：直接解析为 NPU、NUMA、CPU affinity 亲和性表（最后一列为 CPU affinity）。
-    返回结构如：{"npu_numa_affinity": [{"npu_id": ..., "numa_id": ..., "cpu_affinity": ...}, ...]}
+    只要有 stdout 就返回，含 npu_topo_raw；解析成功则含 npu_numa_affinity，解析失败也保留原始输出便于排查。
     """
     stdout, _, ok = run_cmd(["npu-smi", "info", "-t", "topo"], timeout=10)
-    if not ok or not stdout:
+    raw = (stdout or "").strip()
+    if not raw:
         return None
-
-    lines = [l.strip() for l in stdout.splitlines() if l.strip()]
-    if not lines or len(lines) < 2:
-        return None
-
-    # 自动识别表头列
-    header_idx = None
-    for idx, line in enumerate(lines):
-        if re.search(r"\bnpu\b", line, re.I) and re.search(r"\bnuma\b", line, re.I):
-            header_idx = idx
-            break
-    if header_idx is None or header_idx + 1 >= len(lines):
-        return None
-
-    header_line = lines[header_idx]
-    header_cols = re.split(r"\s{2,}|\t", header_line)
-    npu_idx = numa_idx = cpu_affinity_idx = None
-    for i, col in enumerate(header_cols):
-        c = col.strip().lower()
-        if "npu" in c and npu_idx is None:
-            npu_idx = i
-        if "numa" in c and numa_idx is None:
-            numa_idx = i
-        if ("affinity" in c or "cpu" in c) and cpu_affinity_idx is None:
-            cpu_affinity_idx = i
-    if npu_idx is None or numa_idx is None or cpu_affinity_idx is None:
-        # 回退：假设最后三列是 npu, numa, cpu_affinity
-        npu_idx, numa_idx, cpu_affinity_idx = -3, -2, -1
 
     affinity_table = []
-    for line in lines[header_idx + 1:]:
-        # 跳过表头/结尾干扰行
-        if re.search(r"[A-Za-z]", line) and not line.replace(" ", "").isdigit():
-            continue
-        cols = re.split(r"\s{2,}|\t", line)
-        if len(cols) < 3:
-            cols = line.split()
-        try:
-            npu_id = cols[npu_idx].strip()
-            numa_id = cols[numa_idx].strip()
-            cpu_affinity = cols[cpu_affinity_idx].strip()
-            if not (npu_id.isdigit() and numa_id.isdigit()):
-                continue
-            affinity_table.append(
-                {"npu_id": int(npu_id), "numa_id": int(numa_id), "cpu_affinity": cpu_affinity}
-            )
-        except Exception:
-            continue
+    lines = [l.strip() for l in raw.splitlines() if l.strip()]
+    if len(lines) >= 2:
+        header_idx = None
+        for idx, line in enumerate(lines):
+            if re.search(r"\bnpu\b", line, re.I) and re.search(r"\bnuma\b", line, re.I):
+                header_idx = idx
+                break
+        if header_idx is not None and header_idx + 1 < len(lines):
+            header_line = lines[header_idx]
+            header_cols = re.split(r"\s{2,}|\t", header_line)
+            npu_idx = numa_idx = cpu_affinity_idx = None
+            for i, col in enumerate(header_cols):
+                c = col.strip().lower()
+                if "npu" in c and npu_idx is None:
+                    npu_idx = i
+                if "numa" in c and numa_idx is None:
+                    numa_idx = i
+                if ("affinity" in c or "cpu" in c) and cpu_affinity_idx is None:
+                    cpu_affinity_idx = i
+            if npu_idx is None or numa_idx is None or cpu_affinity_idx is None:
+                npu_idx, numa_idx, cpu_affinity_idx = -3, -2, -1
+            for line in lines[header_idx + 1 :]:
+                if re.search(r"[A-Za-z]", line) and not line.replace(" ", "").replace("-", "").isdigit():
+                    continue
+                cols = re.split(r"\s{2,}|\t", line)
+                if len(cols) < 3:
+                    cols = line.split()
+                try:
+                    npu_id = cols[npu_idx].strip()
+                    numa_id = cols[numa_idx].strip()
+                    cpu_affinity = cols[cpu_affinity_idx].strip()
+                    if npu_id.isdigit() and numa_id.isdigit():
+                        affinity_table.append(
+                            {"npu_id": int(npu_id), "numa_id": int(numa_id), "cpu_affinity": cpu_affinity}
+                        )
+                except Exception:
+                    pass
 
-    return {"npu_numa_affinity": affinity_table} if affinity_table else None
+    return {"npu_numa_affinity": affinity_table, "npu_topo_raw": raw}
 
+
+def get_npu_smi_info_parsed():
+    """
+    npu-smi info：获取完整设备信息并解析 NPU 与 PID 的对应关系。
+    返回: {"npu_smi_info_raw": str, "npu_pid_mapping": [{"npu_id": int, "pid": int}, ...]}
+    """
+    stdout, _, ok = run_cmd(["npu-smi", "info"], timeout=10)
+    text = (stdout or "").strip()
+    if not text:
+        return None
+
+    mapping = []
+    # 常见格式1：按块显示，每块有 "NPU 0" / "Card 0" / "card_id 0" 和 "PID 12345" / "Process ID 12345"
+    current_npu = None
+    for line in text.splitlines():
+        line_strip = line.strip()
+        # 识别当前 NPU 块：NPU 0, Card 0, card_id 0, Device 0 等
+        m_npu = re.search(r"(?:NPU|Card|card_id|Device)\s*[:\s]+(\d+)", line_strip, re.I)
+        if m_npu:
+            current_npu = int(m_npu.group(1))
+        # 识别 PID：PID 12345, Process ID 12345, pid: 12345
+        m_pid = re.search(r"(?:PID|Process\s*ID|pid)\s*[:\s]+(\d+)", line_strip, re.I)
+        if m_pid and current_npu is not None:
+            mapping.append({"npu_id": current_npu, "pid": int(m_pid.group(1))})
+
+    # 常见格式2：表格行，多列含 NPU/Card 与 PID（数字列）
+    if not mapping:
+        # 表头含 npu/card 和 pid
+        lines = text.splitlines()
+        header_idx = None
+        for i, line in enumerate(lines):
+            l = line.strip().lower()
+            if ("npu" in l or "card" in l) and "pid" in l:
+                header_idx = i
+                break
+        if header_idx is not None and header_idx + 1 < len(lines):
+            header = re.split(r"\s{2,}|\t", lines[header_idx].strip())
+            npu_col = pid_col = None
+            for j, col in enumerate(header):
+                c = col.lower()
+                if ("npu" in c or "card" in c or "device" in c) and npu_col is None:
+                    npu_col = j
+                if "pid" in c and pid_col is None:
+                    pid_col = j
+            if npu_col is not None and pid_col is not None:
+                for line in lines[header_idx + 1 :]:
+                    parts = re.split(r"\s{2,}|\t", line.strip())
+                    if len(parts) > max(npu_col, pid_col):
+                        try:
+                            npu_id = int(parts[npu_col].strip())
+                            pid = int(parts[pid_col].strip())
+                            mapping.append({"npu_id": npu_id, "pid": pid})
+                        except (ValueError, IndexError):
+                            pass
+
+    return {"npu_smi_info_raw": text, "npu_pid_mapping": mapping} if text else None
 
 
 def get_mpstat_parsed():
@@ -510,7 +558,8 @@ def collect_all(pid_tid_pairs):
         "task_current_cpu": None,   # per pid-tid current_cpu
         "ps_thread": None,          # per pid-tid pcpu/psr
         "numastat_raw": None,      # numastat -p <pid> 原始输出（仅按 pid 查）
-        "npu_topo": None,            # npu-smi 简短摘要
+        "npu_topo": None,            # npu-smi topo 亲和表
+        "npu_smi_info": None,        # npu-smi info 原始输出 + NPU-PID 对应关系
         "mpstat": None,             # avg_idle 或 idle_pct_per_cpu_sample
         "perf_llc": None,            # 按 pid-tid：LLC-load, LLC-load-misses, llc_miss_rate_pct, time_elapsed_seconds
         "errors": [],
@@ -532,6 +581,7 @@ def collect_all(pid_tid_pairs):
             ex.submit(run_one, "ps_thread", lambda: get_ps_thread_parsed(pid_tid_pairs)),
             ex.submit(run_one, "numastat", lambda: get_numastat_raw(pid_tid_pairs)),
             ex.submit(run_one, "npu_topo", get_npu_smi_topo_parsed),
+            ex.submit(run_one, "npu_smi_info", get_npu_smi_info_parsed),
             ex.submit(run_one, "mpstat", get_mpstat_parsed),
             ex.submit(run_one, "perf_llc", lambda: get_perf_llc_parsed(pid_tid_pairs)),
         ]
@@ -556,6 +606,8 @@ def collect_all(pid_tid_pairs):
                     result["numastat_raw"] = data
                 elif name == "npu_topo":
                     result["npu_topo"] = data
+                elif name == "npu_smi_info":
+                    result["npu_smi_info"] = data
                 elif name == "mpstat":
                     result["mpstat"] = data
                 elif name == "perf_llc":
@@ -629,9 +681,37 @@ def to_md(data):
             lines.append(f"- **{key}**: " + ", ".join(parts))
         lines.append("")
     if "npu_topo" in data:
-        lines.append("### NPU 拓扑摘要")
-        for ln in data["npu_topo"].get("raw_lines", [])[:10]:
-            lines.append(f"- {ln}")
+        topo = data["npu_topo"]
+        lines.append("### NPU 拓扑 (npu-smi info -t topo)")
+        aff = topo.get("npu_numa_affinity") or []
+        for row in aff:
+            lines.append(f"- NPU {row.get('npu_id')} → NUMA {row.get('numa_id')}, cpu_affinity: {row.get('cpu_affinity', '-')}")
+        if not aff:
+            lines.append("- (表未解析，见下方原始输出)")
+        raw = topo.get("npu_topo_raw") or ""
+        if raw:
+            lines.append("")
+            lines.append("```")
+            lines.append(raw[:1500])
+            if len(raw) > 1500:
+                lines.append("... (截断)")
+            lines.append("```")
+        lines.append("")
+    if "npu_smi_info" in data:
+        info = data["npu_smi_info"]
+        mapping = info.get("npu_pid_mapping") or []
+        if mapping:
+            lines.append("### NPU 与 PID 对应关系 (npu-smi info)")
+            for m in mapping:
+                lines.append(f"- NPU {m.get('npu_id')} → PID {m.get('pid')}")
+            lines.append("")
+        lines.append("### npu-smi info 原始输出")
+        lines.append("```")
+        lines.append((info.get("npu_smi_info_raw") or "")[:2000])
+        if len(info.get("npu_smi_info_raw") or "") > 2000:
+            lines.append("... (截断)")
+        lines.append("```")
+        lines.append("")
     if data.get("errors"):
         lines.append("### 采集失败")
         lines.extend(f"- {e}" for e in data["errors"])

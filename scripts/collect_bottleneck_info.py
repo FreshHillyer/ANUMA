@@ -449,21 +449,42 @@ def get_mpstat_parsed():
 
 
 def get_perf_llc_parsed(pids):
-    """perf stat -e LLC-load,LLC-load-misses -p <pids> sleep 2：解析为计数（若权限允许）。"""
+    """
+    perf stat -e LLC-load,LLC-load-misses -p <pids> sleep 2：解析为计数（若权限允许）。
+    输出格式示例:
+      Performance counter stats for process id '193855':
+           4,966,779      LLC-load
+           3,520,375      LLC-load-misses                  #   70.88% of all LL-cache accesses
+       2.003142400 seconds time elapsed
+    """
     if not pids:
         return None
     stdout, stderr, ok = run_cmd(
         ["perf", "stat", "-e", "LLC-load,LLC-load-misses", "-p", ",".join(str(p) for p in pids), "sleep", "2"],
-        timeout=5,
+        timeout=15,
     )
-    if not ok:
-        return None
-    text = (stdout or "") + (stderr or "")
+    # perf stat 通常输出到 stderr
+    text = (stdout or "") + "\n" + (stderr or "")
     out = {}
-    for m in re.finditer(r"(\d[\d,.\s]+)\s+(\S+)\s+(LLC-load|LLC-load-misses)", text):
-        num_str = m.group(1).replace(",", "").replace(" ", "")
+    # 数字（可含逗号）+ 空白 + 事件名（行尾或后跟空白/#）
+    for m in re.finditer(r"\s*(\d[\d,]*)\s+(LLC-load-misses|LLC-load)(?:\s|#|$)", text):
+        num_str = m.group(1).replace(",", "")
         try:
-            out[m.group(3)] = int(float(num_str))
+            out[m.group(2)] = int(num_str)
+        except ValueError:
+            pass
+    # 解析 "70.88% of all LL-cache accesses"
+    pct_m = re.search(r"#\s*([\d.]+)\s*%\s*of\s*all\s*LL-cache\s*accesses", text, re.I)
+    if pct_m:
+        try:
+            out["llc_miss_rate_pct"] = float(pct_m.group(1))
+        except ValueError:
+            pass
+    # 解析 "2.003142400 seconds time elapsed"
+    elapsed_m = re.search(r"([\d.]+)\s*seconds\s*time\s*elapsed", text, re.I)
+    if elapsed_m:
+        try:
+            out["time_elapsed_seconds"] = float(elapsed_m.group(1))
         except ValueError:
             pass
     return out if out else None
@@ -591,7 +612,13 @@ def to_md(data):
     if "mpstat" in data:
         lines.append(f"- **mpstat 摘要**: avg_idle_pct={data['mpstat'].get('avg_idle_pct')}%")
     if "perf_llc" in data:
-        lines.append(f"- **LLC**: {data['perf_llc']}")
+        plc = data["perf_llc"]
+        parts = [f"LLC-load={plc.get('LLC-load')}", f"LLC-load-misses={plc.get('LLC-load-misses')}"]
+        if plc.get("llc_miss_rate_pct") is not None:
+            parts.append(f"miss_rate%={plc['llc_miss_rate_pct']}")
+        if plc.get("time_elapsed_seconds") is not None:
+            parts.append(f"time_elapsed_s={plc['time_elapsed_seconds']}")
+        lines.append("- **LLC (perf)**: " + ", ".join(parts))
     if "npu_topo" in data:
         lines.append("### NPU 拓扑摘要")
         for ln in data["npu_topo"].get("raw_lines", [])[:10]:
@@ -628,9 +655,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-Performance counter stats for process id '193855':
-
-         4,966,779      LLC-load                                                              
-         3,520,375      LLC-load-misses                  #   70.88% of all LL-cache accesses  
-
-       2.003142400 seconds time elapsed

@@ -198,38 +198,17 @@ def get_numastat_parsed(pids):
     return parse_numastat(stdout, pids)
 
 
-def get_pid_numa_mb_summary(pid_tid_pairs):
+def get_numastat_raw(pid_tid_pairs):
     """
-    仅按 PID 用 numastat -p <pid> 查询进程内存分布，解析后为每个 PID 生成一句摘要：
-    "xxx MB 在 Node a, xxx MB 在 Node b"。
+    仅按 PID 用 numastat -p <pid> 查询进程内存分布，直接返回 numastat 原始输出（不做解析）。
     """
     if not pid_tid_pairs:
         return None
     pids = sorted({pid for pid, _ in pid_tid_pairs})
-    raw = get_numastat_parsed(pids)
-    if not raw:
+    stdout, _, ok = run_cmd(["numastat", "-p"] + [str(p) for p in pids], timeout=10)
+    if not ok or not stdout:
         return None
-    out = {}
-    for pid in pids:
-        mb = raw.get(str(pid))
-        if not mb:
-            out[str(pid)] = None
-            continue
-        # 只取 node_*_mb 列，按 Node 编号排序拼成一句话
-        parts = []
-        node_keys = sorted(
-            [k for k in mb if k.startswith("node_") and k.endswith("_mb")],
-            key=lambda x: int(x.replace("node_", "").replace("_mb", "") or 0),
-        )
-        for k in node_keys:
-            node_id = k.replace("node_", "").replace("_mb", "")
-            val = mb[k]
-            if isinstance(val, (int, float)):
-                parts.append(f"{val:.0f} MB 在 Node {node_id}")
-            else:
-                parts.append(f"{val} MB 在 Node {node_id}")
-        out[str(pid)] = "，".join(parts) if parts else None
-    return out if out else None
+    return stdout.strip()
 
 
 def _cpu_to_numa_map():
@@ -484,7 +463,7 @@ def collect_all(pid_tid_pairs):
         "lscpu": None,              # {cpus, numa_nodes, ...}
         "task_current_cpu": None,   # per pid-tid current_cpu
         "ps_thread": None,          # per pid-tid pcpu/psr
-        "pid_numa_mb": None,        # per pid 一句摘要：xxx MB 在 Node a, xxx MB 在 Node b（仅按 pid 查 numastat）
+        "numastat_raw": None,      # numastat -p <pid> 原始输出（仅按 pid 查）
         "npu_topo": None,            # npu-smi 简短摘要
         "mpstat": None,             # avg_idle 或 idle_pct_per_cpu_sample
         "perf_llc": None,            # LLC-load, LLC-load-misses（若有）
@@ -505,7 +484,7 @@ def collect_all(pid_tid_pairs):
             ex.submit(run_one, "lscpu", lambda: parse_lscpu(run_cmd(["lscpu"], timeout=5)[0])),
             ex.submit(run_one, "task_cpu", lambda: get_task_current_cpu_parsed(pid_tid_pairs)),
             ex.submit(run_one, "ps_thread", lambda: get_ps_thread_parsed(pid_tid_pairs)),
-            ex.submit(run_one, "numastat", lambda: get_pid_numa_mb_summary(pid_tid_pairs)),
+            ex.submit(run_one, "numastat", lambda: get_numastat_raw(pid_tid_pairs)),
             ex.submit(run_one, "npu_topo", get_npu_smi_topo_parsed),
             ex.submit(run_one, "mpstat", get_mpstat_parsed),
             ex.submit(run_one, "perf_llc", lambda: get_perf_llc_parsed(pids)),
@@ -528,7 +507,7 @@ def collect_all(pid_tid_pairs):
                 elif name == "ps_thread":
                     result["ps_thread"] = data
                 elif name == "numastat":
-                    result["pid_numa_mb"] = data
+                    result["numastat_raw"] = data
                 elif name == "npu_topo":
                     result["npu_topo"] = data
                 elif name == "mpstat":
@@ -584,10 +563,12 @@ def to_md(data):
         for k, u in data["ps_thread"].items():
             lines.append(f"- {k}: %cpu={u.get('pcpu')} psr={u.get('psr')}")
         lines.append("")
-    if "pid_numa_mb" in data:
-        lines.append("### 进程内存分布 (numastat -p <pid>)")
-        for pid, summary in data["pid_numa_mb"].items():
-            lines.append(f"- PID {pid}: {summary or '-'}")
+    if "numastat_raw" in data:
+        lines.append("### 进程内存分布 (numastat -p <pid> 原始输出)")
+        lines.append("")
+        lines.append("```")
+        lines.append(data["numastat_raw"])
+        lines.append("```")
         lines.append("")
     if "mpstat" in data:
         lines.append(f"- **mpstat 摘要**: avg_idle_pct={data['mpstat'].get('avg_idle_pct')}%")

@@ -628,3 +628,9 @@ def main():
 
 if __name__ == "__main__":
     main()
+Performance counter stats for process id '193855':
+
+         4,966,779      LLC-load                                                              
+         3,520,375      LLC-load-misses                  #   70.88% of all LL-cache accesses  
+
+       2.003142400 seconds time elapsed

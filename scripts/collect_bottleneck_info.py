@@ -30,7 +30,7 @@ def _target_key(pid: int, tid: int) -> str:
     return f"{pid}-{tid}"
 
 
-def _pid_from_tid(tid: int) -> int | None:
+def _pid_from_tid(tid: int):
     """从 /proc/<tid>/status 的 Tgid 得到 pid；不存在或无法读取则返回 None。"""
     p = Path(f"/proc/{tid}/status")
     if not p.exists():

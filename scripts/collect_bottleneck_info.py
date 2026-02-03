@@ -167,33 +167,53 @@ def get_numastat_parsed(pids):
     return parse_numastat(stdout, pids)
 
 
-def get_thread_current_cpu_parsed(pids):
-    """从 /proc/<pid>/task/<tid>/stat 第 39 字段解析每个线程当前运行的 CPU。"""
+def _cpu_to_numa_map():
+    """构建 CPU id -> NUMA node id 映射（node_id 或 topology/node_id）。"""
+    m = {}
+    sys_cpu = Path("/sys/devices/system/cpu")
+    if not sys_cpu.exists():
+        return m
+    for d in sys_cpu.iterdir():
+        if not d.name.startswith("cpu") or not d.name[3:].isdigit():
+            continue
+        cpu_id = int(d.name[3:])
+        for node_file in (d / "node_id", d / "topology" / "node_id"):
+            if node_file.exists():
+                try:
+                    m[cpu_id] = int(node_file.read_text().strip())
+                except (ValueError, OSError):
+                    pass
+                break
+    return m
+
+
+def get_thread_current_numa_parsed(pids):
+    """从 /proc/<pid>/task/<tid>/stat 第 39 字段得到当前 CPU，再映射为当前 NUMA 节点。"""
+    cpu2numa = _cpu_to_numa_map()
     out = {}
     for pid in pids:
         task_dir = Path(f"/proc/{pid}/task")
         if not task_dir.exists():
             out[str(pid)] = None
             continue
-        cpus = []
+        numas = []
         try:
             for tid_dir in task_dir.iterdir():
                 stat = tid_dir / "stat"
                 if stat.exists():
-                    # 第 39 字段（0-based 为 38）
-                    text = stat.read_text()
-                    # stat 格式：pid (comm) state ppid ... 字段间空格，comm 可能含空格
-                    # 从右数第 19 个字段是 processor（依 kernel 版本）
-                    parts = text.split()
+                    parts = stat.read_text().split()
                     if len(parts) >= 39:
                         try:
-                            cpus.append(int(parts[38]))
+                            cpu = int(parts[38])
+                            numa = cpu2numa.get(cpu)
+                            if numa is not None:
+                                numas.append(numa)
                         except ValueError:
                             pass
         except Exception:
             out[str(pid)] = None
             continue
-        out[str(pid)] = {"current_cpus": cpus, "thread_count": len(cpus)} if cpus else None
+        out[str(pid)] = {"current_numa": numas, "thread_count": len(numas)} if numas else None
     return out
 
 
@@ -292,7 +312,7 @@ def collect_all(pids):
         "loadavg": None,            # {load_1m, load_5m, load_15m}
         "lscpu": None,              # {cpus, numa_nodes, ...}
         "numastat": None,           # per-pid node_mb, total_mb
-        "thread_current_cpu": None, # per-pid current_cpus, thread_count
+        "thread_current_numa": None, # per-pid current_numa, thread_count
         "ps": None,                 # per-pid pcpu, pmem, rss_mb
         "npu_topo": None,            # npu-smi 简短摘要
         "mpstat": None,             # avg_idle 或 idle_pct_per_cpu_sample
@@ -313,7 +333,7 @@ def collect_all(pids):
             ex.submit(run_one, "loadavg", lambda: parse_loadavg(Path("/proc/loadavg").read_text() if Path("/proc/loadavg").exists() else "")),
             ex.submit(run_one, "lscpu", lambda: parse_lscpu(run_cmd(["lscpu"], timeout=5)[0])),
             ex.submit(run_one, "numastat", lambda: get_numastat_parsed(pids)),
-            ex.submit(run_one, "thread_cpu", lambda: get_thread_current_cpu_parsed(pids)),
+            ex.submit(run_one, "thread_numa", lambda: get_thread_current_numa_parsed(pids)),
             ex.submit(run_one, "ps", lambda: get_ps_parsed(pids)),
             ex.submit(run_one, "npu_topo", get_npu_smi_topo_parsed),
             ex.submit(run_one, "mpstat", get_mpstat_parsed),
@@ -334,8 +354,8 @@ def collect_all(pids):
                     result["lscpu"] = data
                 elif name == "numastat":
                     result["numastat"] = data
-                elif name == "thread_cpu":
-                    result["thread_current_cpu"] = data
+                elif name == "thread_numa":
+                    result["thread_current_numa"] = data
                 elif name == "ps":
                     result["ps"] = data
                 elif name == "npu_topo":
@@ -384,11 +404,11 @@ def to_md(data):
         for pid, u in data["ps"].items():
             lines.append(f"- PID {pid}: %cpu={u.get('pcpu')} %mem={u.get('pmem')} rss_mb={u.get('rss_mb')}")
         lines.append("")
-    if "thread_current_cpu" in data:
-        lines.append("### 线程当前 CPU")
-        for pid, t in data["thread_current_cpu"].items():
+    if "thread_current_numa" in data:
+        lines.append("### 线程当前 NUMA")
+        for pid, t in data["thread_current_numa"].items():
             if t:
-                lines.append(f"- PID {pid}: threads={t.get('thread_count')} cpus={t.get('current_cpus')}")
+                lines.append(f"- PID {pid}: threads={t.get('thread_count')} current_numa={t.get('current_numa')}")
         lines.append("")
     if "mpstat" in data:
         lines.append(f"- **mpstat 摘要**: avg_idle_pct={data['mpstat'].get('avg_idle_pct')}%")

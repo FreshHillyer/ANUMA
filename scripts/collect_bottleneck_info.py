@@ -187,16 +187,53 @@ def _cpu_to_numa_map():
     return m
 
 
+def _parse_lscpu_numa_mapping():
+    """
+    解析 lscpu，得到 NUMA node 到 cpu 列表的映射 {numa_id: set([cpuid, ...])}
+    例如: {0: {0,1,2,3}, 1:{4,5,6,7}}
+    """
+    stdout, _, ok = run_cmd(["lscpu", "-p=CPU,NODE"], timeout=5)
+    if not ok or not stdout:
+        return {}
+
+    # lscpu -p=CPU,NODE 输出以 "#" 开头为注释
+    mapping = {}
+    for line in stdout.strip().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        fields = line.split(",")
+        if len(fields) != 2:
+            continue
+        try:
+            cpu_id = int(fields[0])
+            numa_id = int(fields[1])
+            mapping.setdefault(numa_id, set()).add(cpu_id)
+        except Exception:
+            continue
+    return mapping
+
 def get_thread_current_numa_parsed(pids):
-    """从 /proc/<pid>/task/<tid>/stat 第 39 字段得到当前 CPU，再映射为当前 NUMA 节点。"""
-    cpu2numa = _cpu_to_numa_map()
+    """
+    从 /proc/<pid>/task/<tid>/stat 第 39 字段得到当前 CPU，根据 lscpu 解析每个 NUMA 及覆盖的 CPU，只要有一个线程在 NUMA中的CPU上，就认为该NUMA在用。
+    """
+    # NUMA节点到CPU集合的映射
+    numa2cpus = _parse_lscpu_numa_mapping()
+    # 计算CPU到NUMA的逆向映射
+    cpu2numa = {}
+    for numa, cpus in numa2cpus.items():
+        for cpu in cpus:
+            cpu2numa[cpu] = numa
+
     out = {}
     for pid in pids:
         task_dir = Path(f"/proc/{pid}/task")
         if not task_dir.exists():
             out[str(pid)] = None
             continue
-        numas = []
+
+        used_cpus = set()
+        thread_count = 0
         try:
             for tid_dir in task_dir.iterdir():
                 stat = tid_dir / "stat"
@@ -205,16 +242,24 @@ def get_thread_current_numa_parsed(pids):
                     if len(parts) >= 39:
                         try:
                             cpu = int(parts[38])
-                            numa = cpu2numa.get(cpu)
-                            if numa is not None:
-                                numas.append(numa)
-                        except ValueError:
-                            pass
+                            used_cpus.add(cpu)
+                            thread_count += 1
+                        except Exception:
+                            continue
         except Exception:
             out[str(pid)] = None
             continue
-        out[str(pid)] = {"current_numa": numas, "thread_count": len(numas)} if numas else None
+
+        # 聚合所有NUMA节点，只要某个NUMA有cpu在被用就算
+        used_numas = set()
+        for cpu in used_cpus:
+            numa = cpu2numa.get(cpu)
+            if numa is not None:
+                used_numas.add(numa)
+
+        out[str(pid)] = {"current_numa": sorted(used_numas), "thread_count": thread_count} if used_numas else None
     return out
+
 
 
 def get_ps_parsed(pids):

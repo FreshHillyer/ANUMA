@@ -19,7 +19,7 @@ description: 用户提供关键 PID/TID 及作用后，进行潜在瓶颈分析�
 ## 前置与配置
 
 - **环境**：目标为 Linux；需具备 `taskset`、`numactl`、`npu-smi`、`jq`。绑核与验证在目标机器上执行。
-- **采集脚本**：`scripts/collect_bottleneck_info.py`（一次调用传入所有 PID，输出 JSON 或 `--md` 摘要）。
+- **采集脚本**：`scripts/collect_bottleneck_info.py`（一次调用传入所有 **pid-tid 对**，只关注这些指定线程；输出 JSON 或 `--md` 摘要）。
 
 ---
 
@@ -55,10 +55,10 @@ description: 用户提供关键 PID/TID 及作用后，进行潜在瓶颈分析�
 
 ### Step 2：潜在瓶颈分析
 
-**输入**：Step 1 的关键进程（线程）列表（至少包含 PID）。
+**输入**：Step 1 的关键进程（线程）列表（至少包含 `pid-tid` 对）。
 
 **动作**：
-1. **采集**：一次调用 `scripts/collect_bottleneck_info.py <pid1> [pid2 ...] [--md]`，获取 CPU/NUMA 亲和、内存分布、线程 NUMA、负载等结构化摘要。
+1. **采集**：一次调用 `scripts/collect_bottleneck_info.py <pid-tid> [pid-tid ...] [--md]`，获取这些关键线程的 CPU 亲和、允许 CPU、线程当前 CPU/NUMA、线程占用，以及必要的全局摘要（负载、CPU/NUMA 拓扑等）。
 2. **分析**：根据摘要分析潜在瓶颈（拓扑亲和、L3 竞争、跨 NUMA 通信、绑核集中度、单 NUMA 内存压力等），按下方模板输出。
 
 **输出**：潜在瓶颈分析报告（markdown），供 Step 3 生成绑核策略使用。

@@ -198,6 +198,40 @@ def get_numastat_parsed(pids):
     return parse_numastat(stdout, pids)
 
 
+def get_pid_numa_mb_summary(pid_tid_pairs):
+    """
+    仅按 PID 用 numastat -p <pid> 查询进程内存分布，解析后为每个 PID 生成一句摘要：
+    "xxx MB 在 Node a, xxx MB 在 Node b"。
+    """
+    if not pid_tid_pairs:
+        return None
+    pids = sorted({pid for pid, _ in pid_tid_pairs})
+    raw = get_numastat_parsed(pids)
+    if not raw:
+        return None
+    out = {}
+    for pid in pids:
+        mb = raw.get(str(pid))
+        if not mb:
+            out[str(pid)] = None
+            continue
+        # 只取 node_*_mb 列，按 Node 编号排序拼成一句话
+        parts = []
+        node_keys = sorted(
+            [k for k in mb if k.startswith("node_") and k.endswith("_mb")],
+            key=lambda x: int(x.replace("node_", "").replace("_mb", "") or 0),
+        )
+        for k in node_keys:
+            node_id = k.replace("node_", "").replace("_mb", "")
+            val = mb[k]
+            if isinstance(val, (int, float)):
+                parts.append(f"{val:.0f} MB 在 Node {node_id}")
+            else:
+                parts.append(f"{val} MB 在 Node {node_id}")
+        out[str(pid)] = "，".join(parts) if parts else None
+    return out if out else None
+
+
 def _cpu_to_numa_map():
     """构建 CPU id -> NUMA node id 映射（node_id 或 topology/node_id）。"""
     m = {}
@@ -338,20 +372,64 @@ def get_ps_thread_parsed(pid_tid_pairs):
 
 
 def get_npu_smi_topo_parsed():
-    """npu-smi info -t topo：解析为 NPU 与 NUMA 对应关系（若有）。"""
+    """
+    npu-smi info -t topo：直接解析为 NPU、NUMA、CPU affinity 亲和性表（最后一列为 CPU affinity）。
+    返回结构如：{"npu_numa_affinity": [{"npu_id": ..., "numa_id": ..., "cpu_affinity": ...}, ...]}
+    """
     stdout, _, ok = run_cmd(["npu-smi", "info", "-t", "topo"], timeout=10)
     if not ok or not stdout:
         return None
-    # 常见格式含 "NPU ID" "NUMA ID" 等，只提取关键对应表
-    out = {"raw_lines": []}
-    for line in stdout.split("\n"):
-        line = line.strip()
-        if not line:
+
+    lines = [l.strip() for l in stdout.splitlines() if l.strip()]
+    if not lines or len(lines) < 2:
+        return None
+
+    # 自动识别表头列
+    header_idx = None
+    for idx, line in enumerate(lines):
+        if re.search(r"\bnpu\b", line, re.I) and re.search(r"\bnuma\b", line, re.I):
+            header_idx = idx
+            break
+    if header_idx is None or header_idx + 1 >= len(lines):
+        return None
+
+    header_line = lines[header_idx]
+    header_cols = re.split(r"\s{2,}|\t", header_line)
+    npu_idx = numa_idx = cpu_affinity_idx = None
+    for i, col in enumerate(header_cols):
+        c = col.strip().lower()
+        if "npu" in c and npu_idx is None:
+            npu_idx = i
+        if "numa" in c and numa_idx is None:
+            numa_idx = i
+        if ("affinity" in c or "cpu" in c) and cpu_affinity_idx is None:
+            cpu_affinity_idx = i
+    if npu_idx is None or numa_idx is None or cpu_affinity_idx is None:
+        # 回退：假设最后三列是 npu, numa, cpu_affinity
+        npu_idx, numa_idx, cpu_affinity_idx = -3, -2, -1
+
+    affinity_table = []
+    for line in lines[header_idx + 1:]:
+        # 跳过表头/结尾干扰行
+        if re.search(r"[A-Za-z]", line) and not line.replace(" ", "").isdigit():
             continue
-        if re.search(r"npu|numa|numa_id|npu_id", line, re.I) or re.search(r"\d+\s+\d+", line):
-            if len(out["raw_lines"]) < 15:
-                out["raw_lines"].append(line[:120])
-    return out if out["raw_lines"] else None
+        cols = re.split(r"\s{2,}|\t", line)
+        if len(cols) < 3:
+            cols = line.split()
+        try:
+            npu_id = cols[npu_idx].strip()
+            numa_id = cols[numa_idx].strip()
+            cpu_affinity = cols[cpu_affinity_idx].strip()
+            if not (npu_id.isdigit() and numa_id.isdigit()):
+                continue
+            affinity_table.append(
+                {"npu_id": int(npu_id), "numa_id": int(numa_id), "cpu_affinity": cpu_affinity}
+            )
+        except Exception:
+            continue
+
+    return {"npu_numa_affinity": affinity_table} if affinity_table else None
+
 
 
 def get_mpstat_parsed():
@@ -406,6 +484,7 @@ def collect_all(pid_tid_pairs):
         "lscpu": None,              # {cpus, numa_nodes, ...}
         "task_current_cpu": None,   # per pid-tid current_cpu
         "ps_thread": None,          # per pid-tid pcpu/psr
+        "pid_numa_mb": None,        # per pid 一句摘要：xxx MB 在 Node a, xxx MB 在 Node b（仅按 pid 查 numastat）
         "npu_topo": None,            # npu-smi 简短摘要
         "mpstat": None,             # avg_idle 或 idle_pct_per_cpu_sample
         "perf_llc": None,            # LLC-load, LLC-load-misses（若有）
@@ -426,6 +505,7 @@ def collect_all(pid_tid_pairs):
             ex.submit(run_one, "lscpu", lambda: parse_lscpu(run_cmd(["lscpu"], timeout=5)[0])),
             ex.submit(run_one, "task_cpu", lambda: get_task_current_cpu_parsed(pid_tid_pairs)),
             ex.submit(run_one, "ps_thread", lambda: get_ps_thread_parsed(pid_tid_pairs)),
+            ex.submit(run_one, "numastat", lambda: get_pid_numa_mb_summary(pid_tid_pairs)),
             ex.submit(run_one, "npu_topo", get_npu_smi_topo_parsed),
             ex.submit(run_one, "mpstat", get_mpstat_parsed),
             ex.submit(run_one, "perf_llc", lambda: get_perf_llc_parsed(pids)),
@@ -447,6 +527,8 @@ def collect_all(pid_tid_pairs):
                     result["task_current_cpu"] = data
                 elif name == "ps_thread":
                     result["ps_thread"] = data
+                elif name == "numastat":
+                    result["pid_numa_mb"] = data
                 elif name == "npu_topo":
                     result["npu_topo"] = data
                 elif name == "mpstat":
@@ -501,6 +583,11 @@ def to_md(data):
         lines.append("### 线程占用 (ps -L)")
         for k, u in data["ps_thread"].items():
             lines.append(f"- {k}: %cpu={u.get('pcpu')} psr={u.get('psr')}")
+        lines.append("")
+    if "pid_numa_mb" in data:
+        lines.append("### 进程内存分布 (numastat -p <pid>)")
+        for pid, summary in data["pid_numa_mb"].items():
+            lines.append(f"- PID {pid}: {summary or '-'}")
         lines.append("")
     if "mpstat" in data:
         lines.append(f"- **mpstat 摘要**: avg_idle_pct={data['mpstat'].get('avg_idle_pct')}%")

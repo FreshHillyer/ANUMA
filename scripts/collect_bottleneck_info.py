@@ -370,35 +370,20 @@ def get_ps_thread_parsed(pid_tid_pairs):
 
 def get_npu_smi_topo_parsed():
     """
-    npu-smi info -t topo：解析矩阵格式，只保留 NPU 与 CPU Affinity（NUMA 亲和）对应关系。
-    格式示例:
-      NPU0  NPU1  ...  CPU Affinity
-      NPU0  X     HCCS ...  144-167
-      NPU1  HCCS  X    ...  144-167
+    npu-smi info -t topo：直接展示原始输出，去掉 Legend 及以下部分。
     """
     stdout, _, ok = run_cmd(["npu-smi", "info", "-t", "topo"], timeout=10)
     raw = (stdout or "").strip()
     if not raw:
         return None
 
-    affinity_table = []
+    lines = []
     for line in raw.splitlines():
-        line = line.strip()
-        if not line or line.lower().startswith("legend"):
+        if line.strip().lower().startswith("legend"):
             break
-        # 数据行：以 NPU<n> 开头，最后一列为 CPU Affinity（如 144-167）
-        m = re.match(r"NPU(\d+)\s+", line, re.I)
-        if not m:
-            continue
-        npu_id = int(m.group(1))
-        # 按多空格分割，最后一列是 CPU Affinity（如 144-167）
-        parts = re.split(r"\s{2,}|\t", line)
-        if len(parts) >= 2:
-            cpu_affinity = parts[-1].strip()
-            if re.match(r"[\d\-,\s]+$", cpu_affinity) and "-" in cpu_affinity:
-                affinity_table.append({"npu_id": npu_id, "cpu_affinity": cpu_affinity})
-
-    return {"npu_numa_affinity": affinity_table} if affinity_table else None
+        lines.append(line.rstrip())
+    text = "\n".join(lines).strip()
+    return {"npu_topo_raw": text} if text else None
 
 
 def get_npu_smi_info_parsed():
@@ -527,7 +512,7 @@ def collect_all(pid_tid_pairs):
         "task_current_cpu": None,   # per pid-tid current_cpu
         "ps_thread": None,          # per pid-tid pcpu/psr
         "numastat_raw": None,      # numastat -p <pid> 原始输出（仅按 pid 查）
-        "npu_topo": None,            # npu-smi topo 亲和表
+        "npu_topo": None,            # npu-smi info -t topo 原始输出（去掉 Legend 及以下）
         "npu_smi_info": None,        # npu-smi info 原始输出 + NPU-PID 对应关系
         "mpstat": None,             # avg_idle 或 idle_pct_per_cpu_sample
         "perf_llc": None,            # 按 pid-tid：LLC-load, LLC-load-misses, llc_miss_rate_pct, time_elapsed_seconds
@@ -650,11 +635,13 @@ def to_md(data):
             lines.append(f"- **{key}**: " + ", ".join(parts))
         lines.append("")
     if "npu_topo" in data:
-        lines.append("### NPU 与 CPU/NUMA 亲和 (npu-smi info -t topo)")
-        aff = data["npu_topo"].get("npu_numa_affinity") or []
-        for row in aff:
-            lines.append(f"- NPU {row.get('npu_id')} → cpu_affinity: {row.get('cpu_affinity', '-')}")
-        lines.append("")
+        raw = data["npu_topo"].get("npu_topo_raw") or ""
+        if raw:
+            lines.append("### npu-smi info -t topo")
+            lines.append("```")
+            lines.append(raw)
+            lines.append("```")
+            lines.append("")
     if "npu_smi_info" in data:
         mapping = data["npu_smi_info"].get("npu_pid_mapping") or []
         if mapping:

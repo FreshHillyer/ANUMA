@@ -1,153 +1,154 @@
 ---
 name: inference-core-binding-optimization
-description: Analyze potential bottlenecks, generate core binding strategies, and implement binding for user-specified critical PIDs/TIDs and their roles. Applicable to core binding, inference optimization, taskset, numactl, and ANUMA.
+description: 用户提供关键 PID/TID 及作用后，进行潜在瓶颈分析、生成绑核策略并实施绑核。适用于绑核、推理优化、taskset、numactl、ANUMA。
 ---
 
-# Inference Core Binding Optimization (Simplified)
+# 推理绑核优化（简化版）
 
-Given a set of **critical PIDs/TIDs and their respective key roles** provided by the user, the Agent performs: **Potential Bottleneck Analysis → Core Binding Strategy Generation → Core Binding Implementation**.
-
----
-
-## When to Use
-
-- The user mentions core binding, inference optimization, hotspot processes (threads), taskset, numactl, or ANUMA.
-- The user can provide critical process/thread PIDs (or TIDs) along with a description of their roles and wishes to directly perform bottleneck analysis and core binding.
+用户给出若干**关键 PID/TID 及各自关键作用**，Agent 依次完成：**潜在瓶颈分析 → 生成绑核策略 → 实施绑核**。
 
 ---
 
-## Prerequisites & Setup
+## 何时使用
 
-- **Environment**: Target must be Linux; requires `taskset`, `numactl`, `npu-smi`, and `jq`. Core binding and verification must be performed on the target machine.
-- **Data Collection Script**: `scripts/collect_bottleneck_info.py` (Call once with all **tids**; it only focuses on the specified threads; outputs JSON or `--md` summary; pid is automatically resolved from tid within the script).
-
----
-
-## Four-Step Workflow
-
-| Step | Name                           | Main Output                    |
-|------|--------------------------------|--------------------------------|
-| Step 1 | Input Key PID/TID & Role      | Key process (thread) list (with roles) |
-| Step 2 | Potential Bottleneck Analysis | Bottleneck analysis report     |
-| Step 3 | Core Binding Strategy         | Executable core binding command list   |
-| Step 4 | Core Binding Implementation   | Execution results & verification report |
+- 用户提及绑核、推理优化、热点进程（线程）、taskset、numactl 或 ANUMA。
+- 用户已能提供关键进程/线程的 PID（或 TID）及角色说明，希望直接做瓶颈分析与绑核实施。
 
 ---
 
-### Step 1: Input Key PID/TID and Role
+## 前置与配置
 
-**Input**: Provided by the user.
+- **环境**：目标为 Linux；需具备 `taskset`、`numactl`、`npu-smi`、`jq`。绑核与验证在目标机器上执行。
+- **采集脚本**：`scripts/collect_bottleneck_info.py`（一次调用传入所有 **tid**，只关注这些指定线程；输出 JSON 或 `--md` 摘要；pid 由脚本从 tid 自动解析）。
 
-**Requirement**: The user supplies several key **PIDs** (or **TIDs** to be core bound), and briefly describes each one's **key role** (e.g., main inference process, worker, operator dispatch thread, etc.).
+---
 
-**Action**: Collate the user input into a "key process (thread) list" for use in the following steps.
+## 工作流（四步）
 
-**Output Template**:
+| 步骤 | 名称 | 主要输出 |
+|------|------|----------|
+| Step 1 | 输入关键 PID/TID 及作用 | 关键进程（线程）列表（含角色） |
+| Step 2 | 潜在瓶颈分析 | 瓶颈分析报告 |
+| Step 3 | 生成绑核策略 | 可执行绑核命令列表 |
+| Step 4 | 实施绑核 | 执行结果与验证报告 |
+
+---
+
+### Step 1：输入关键 PID/TID 及作用
+
+**输入**：由用户提供。
+
+**要求**：用户给出若干关键 **PID**（或需绑核的 **TID**），并简要说明各自**关键作用**（如：主推理进程、Worker、算子下发线程等）。
+
+**动作**：将用户输入整理为「关键进程（线程）列表」，供后续步骤使用。
+
+**输出模板**：
 
 ```markdown
-## Key Process (Thread) List
-| PID/TID | Name/Role    | Key Role      |
-|---------|--------------|---------------|
-| ...     | ...          | ...           |
+## 关键进程（线程）列表
+| PID/TID | 名称/角色 | 关键作用 |
+|---------|-----------|----------|
+| ...     | ...       | ...      |
 ```
 
 ---
 
-### Step 2: Potential Bottleneck Analysis
+### Step 2：潜在瓶颈分析
 
-**Input**: The key process (thread) list from Step 1 (must include all **tids** to be analyzed).
+**输入**：Step 1 的关键进程（线程）列表（至少包含要采集的 **tid**）。
 
-**Action**:
-1. **Collection**: Call `scripts/collect_bottleneck_info.py <tid> [tid ...] [--md]` once to obtain CPU affinity, allowed CPUs, current CPU/NUMA, and resource usage for these key threads, as well as a global summary. Do not use system data collection commands.
-2. **Analysis**: Based on the summary, analyze potential bottlenecks (topological affinity, L3 cache contention, cross-NUMA communication, binding concentration, single NUMA memory pressure, etc.), and output a report according to the template below.
-**Analysis Points** (see [bottleneck.md](bottleneck.md)): Topological affinity, LLC contention, cross-NUMA communication, binding over-concentration, single-NUMA memory pressure, etc.
+**动作**：
+1. **采集**：一次调用 `scripts/collect_bottleneck_info.py <tid> [tid ...] [--md]`，获取这些关键线程的 CPU 亲和、允许 CPU、线程当前 CPU/NUMA、线程占用，以及全局摘要。不需要使用系统采集命令。
+2. **分析**：根据摘要分析潜在瓶颈（拓扑亲和、L3 竞争、跨 NUMA 通信、绑核集中度、单 NUMA 内存压力等），按下方模板输出。
+**分析要点**（见 [bottleneck.md](bottleneck.md)）：拓扑亲和、LLC 竞争、跨 NUMA 通信、绑核过集中、单 NUMA 内存压力等。
 
-**Output**: Potential bottleneck analysis report (markdown) for Step 3 strategy generation.
+**输出**：潜在瓶颈分析报告（markdown），供 Step 3 生成绑核策略使用。
 
-**Bottleneck Analysis Report Template**:
+**瓶颈分析报告模板**：
 
 ```markdown
-# Potential Bottleneck Analysis Report
+# 潜在瓶颈分析报告
 
-## Bottleneck Summary
-(Topological affinity, cache, communication, binding distribution, memory, etc.)
+## 瓶颈摘要
+（拓扑亲和、Cache、通信、绑核分布、内存等）
 
-## Hot Processes (Threads) and Matching Bottlenecks
-| PID | Process (Thread) Name/Role | Main Bottleneck/Evidence         |
-|-----|----------------------------|----------------------------------|
-| ... | ...                        | ...                              |
+## 热点进程（线程）与瓶颈对应
+| PID | 进程（线程）名/角色 | 主要瓶颈/依据 |
+|-----|---------------------|----------------|
+| ... | ...                 | ...            |
 ```
 
 ---
 
-### Step 3: Core Binding Strategy Generation
+### Step 3：生成绑核策略
 
-**Input**: Step 1 key process (thread) list + Step 2 bottleneck analysis report.
+**输入**：Step 1 的关键进程（线程）列表 + Step 2 的潜在瓶颈分析报告。
 
-**Action**: Based on the bottleneck analysis, for each critical **PID (or TID)**, suggest CPU affinity (taskset) or NUMA binding (numactl), outputting an **executable command list**, recommended execution order, and notes.
+**动作**：根据瓶颈分析，为每个关键 **PID（或 TID）** 给出 CPU 亲和（taskset）或 NUMA 绑定（numactl）建议，输出**可执行命令列表**及执行顺序、注意事项。
 
-**Empirical Summaries**
-   - Operator dispatch threads should **prefer NPU affinity**.
-   - Distribute topology as **physically symmetrically as possible**; the slowest worker determines max latency, so balance workers as evenly as possible.
-   - Operator dispatch threads should **keep NUMA cache exclusive** when possible; allocate as much cache as reasonable to them, migrating others to other NUMAs as resources allow.
-   - Since rules may conflict or require tradeoffs, if the optimal configuration is unclear (e.g., same-NUMA improves affinity but increases cache conflicts), pick one strategy and output what you believe is the best approach.
+**经验归纳**
+   - 算子下发线程尽量 **和NPU亲和**
+   - Worker进程在 NUMA数目足够的情况下，尽量保持距离，降低提升Cache的污染。
+   - 拓扑的分布尽量 **物理对称**，因为时延最大值取决于最慢的Worker，所以平均分布让所有Worker尽量一致。
+   - 算子下发线程尽量 **保持NUMA cache独占**，在资源足够的时候，可以给算子下发线程一个最高有限的cache使用。把其他线程迁移到其他NUMA。
+   - 由于各种规则之间有冲突有配合，对于无法确定如何配置才能达到最优解的部署，例如Worker放入同一NUMA会增强亲和收益，但会增加cache冲突等问题。尝试按照一个策略侧重，生成你认为最优的解法。
 
-**Output**: Executable core binding command list for Step 4 execution.
+**输出**：可执行的绑核命令列表，供 Step 4 实施。
 
-**Core Binding Strategy Output Template**:
+**绑核策略输出模板**：
 
 ```markdown
-# Core Binding Strategy
+# 绑核策略
 
-Strategy 1: Focus on Affinity Distribution
-| Process (Thread)/PID | Suggested Command                        |
-|----------------------|------------------------------------------|
-| ...                  | taskset -cp <cpu_list> <pid>             |
-| ...                  | migratepages <pid> <from-nodes> <to-nodes> |
+策略一：主要关注亲和分布
+| 进程（线程）/PID | 建议命令 |
+|------------------|----------|
+| ...              | taskset -cp <cpu_list> <pid> |
+| ...              | migratepages <pid> <from-nodes> <to-nodes> |
 
-## Save the final script as `bindcore.sh` under the `scripts` directory
+## 将最终脚本以`bindcore.sh`存在`scripts`目录下
 ...
 ```
 
 ---
 
-### Step 4: Core Binding Implementation
+### Step 4：实施绑核
 
-**Input**: The command list and execution order generated in Step 3; ask user whether to proceed.
+**输入**：Step 3 生成的绑核命令列表及执行顺序，询问用户是否执行绑核。
 
-**Action**:
-1. Execute the core binding commands using `bindcore.sh` (apply taskset or numactl to running processes/threads).
-2. **Verification**: For bound processes/threads, run `taskset -p <pid>` or inspect `Cpus_allowed`/`Mems_allowed` fields in `/proc/<pid>/status` to confirm correctness.
-3. If any command fails: record the failed command and error, proceed with the rest; summarize failures in the final report.
+**动作**：
+1. 按`bindcore.sh`运行绑核命令（对已运行进程/线程使用 taskset 或 numactl）。
+2. **验证**：对已设置绑核的进程/线程执行 `taskset -p <pid>` 或查看 `/proc/<pid>/status` 中的 `Cpus_allowed`/`Mems_allowed`，确认与策略一致。
+3. 某条失败时：记录失败命令与错误信息，继续其余命令；在最终报告中汇总失败项。
 
-**Output**: Execution and verification report (can be merged with the "Optimization Result Report").
+**输出**：执行结果与验证报告（可合并到「优化结果报告」）。
 
-**Optimization Result Report Template**:
+**优化结果报告模板**：
 
 ```markdown
-# Inference Core Binding Optimization Result Report
+# 推理绑核优化结果报告
 
-## Key Processes (Threads) and Pre-Binding Status
-- List: (Same as Step 1)
-- CPU/NUMA Summary: (From Step 2 data collection)
+## 关键进程（线程）与绑核前状态
+- 列表：（同 Step 1）
+- CPU/NUMA 摘要：（来自 Step 2 采集）
 
-## Executed Core Binding Strategy
-- Command list and execution results (success/failure)
+## 已执行绑核策略
+- 命令列表及执行结果（成功/失败）
 
-## Post-Binding Verification
-| Process (Thread)/PID | Expected CPU/NUMA | Actual (taskset/proc) | Consistent? |
-|----------------------|-------------------|-----------------------|-------------|
-| ...                  | ...               | ...                   | Yes/No      |
+## 绑核后验证
+| 进程（线程）/PID | 预期 CPU/NUMA | 实际（taskset/proc） | 是否一致 |
+|------------------|---------------|----------------------|----------|
+| ...              | ...           | ...                  | 是/否    |
 
-## Failures (if any)
-- Command, error message
+## 失败项（若有）
+- 命令、错误信息
 
-## Performance Comparison (optional)
-- Before/after metrics (provided by user or monitoring)
+## 性能对比（可选）
+- 绑核前后指标（由用户或监控提供）
 ```
 
 ---
 
-## Terminology & Consistency
+## 术语与一致性
 
-Enforce the use of: **key process (thread)**, **potential bottleneck analysis**, **core binding strategy**, **implementation/verification**. Follow steps 1→2→3→4 sequentially with no skipping steps.
+统一使用：**关键进程（线程）**、**潜在瓶颈分析**、**绑核策略**、**实施/验证**。步骤按 1→2→3→4 顺序执行，不跳步。

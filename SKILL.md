@@ -1,147 +1,153 @@
 ---
 name: inference-core-binding-optimization
-description: After user provides key PIDs/TIDs and their roles, perform potential bottleneck analysis, generate core-binding strategy, and apply it. Use when user mentions core binding, inference optimization, taskset, numactl, or ANUMA.
+description: Analyze potential bottlenecks, generate core binding strategies, and implement binding for user-specified critical PIDs/TIDs and their roles. Applicable to core binding, inference optimization, taskset, numactl, and ANUMA.
 ---
 
 # Inference Core Binding Optimization (Simplified)
 
-User provides a few **key PIDs/TIDs and their key roles**. Agent then performs: **potential bottleneck analysis → generate core-binding strategy → implement core binding**.
+Given a set of **critical PIDs/TIDs and their respective key roles** provided by the user, the Agent performs: **Potential Bottleneck Analysis → Core Binding Strategy Generation → Core Binding Implementation**.
 
 ---
 
 ## When to Use
 
-- User mentions core binding, inference optimization, hotspot processes (threads), taskset, numactl, or ANUMA.
-- User can provide PIDs (or TIDs) of key processes/threads and their roles, and wants direct bottleneck analysis and binding implementation.
+- The user mentions core binding, inference optimization, hotspot processes (threads), taskset, numactl, or ANUMA.
+- The user can provide critical process/thread PIDs (or TIDs) along with a description of their roles and wishes to directly perform bottleneck analysis and core binding.
 
 ---
 
-## Prerequisites & Configuration
+## Prerequisites & Setup
 
-- **Environment**: Target is Linux; requires `taskset`, `numactl`, `npu-smi`, `jq`. Core binding and verification run on the target machine.
-- **Collection script**: `scripts/collect_bottleneck_info.py` (single call with **tid** list; focuses only on the specified threads; outputs JSON or `--md` summary; pid is resolved from tid by the script).
-
----
-
-## Workflow (Four Steps)
-
-| Step | Name | Main Output |
-|------|------|-------------|
-| Step 1 | Input key PIDs/TIDs and roles | Key process (thread) list with roles |
-| Step 2 | Potential bottleneck analysis | Bottleneck analysis report |
-| Step 3 | Generate core-binding strategy | Executable binding command list |
-| Step 4 | Implement core binding | Execution and verification report |
+- **Environment**: Target must be Linux; requires `taskset`, `numactl`, `npu-smi`, and `jq`. Core binding and verification must be performed on the target machine.
+- **Data Collection Script**: `scripts/collect_bottleneck_info.py` (Call once with all **tids**; it only focuses on the specified threads; outputs JSON or `--md` summary; pid is automatically resolved from tid within the script).
 
 ---
 
-### Step 1: Input Key PIDs/TIDs and Roles
+## Four-Step Workflow
+
+| Step | Name                           | Main Output                    |
+|------|--------------------------------|--------------------------------|
+| Step 1 | Input Key PID/TID & Role      | Key process (thread) list (with roles) |
+| Step 2 | Potential Bottleneck Analysis | Bottleneck analysis report     |
+| Step 3 | Core Binding Strategy         | Executable core binding command list   |
+| Step 4 | Core Binding Implementation   | Execution results & verification report |
+
+---
+
+### Step 1: Input Key PID/TID and Role
 
 **Input**: Provided by the user.
 
-**Requirement**: User gives several key **PIDs** (or **TIDs** to bind) and briefly describes each **key role** (e.g. main inference process, Worker, operator-dispatch thread).
+**Requirement**: The user supplies several key **PIDs** (or **TIDs** to be core bound), and briefly describes each one's **key role** (e.g., main inference process, worker, operator dispatch thread, etc.).
 
-**Action**: Organize user input into a "key process (thread) list" for later steps.
+**Action**: Collate the user input into a "key process (thread) list" for use in the following steps.
 
-**Output template**:
+**Output Template**:
 
 ```markdown
 ## Key Process (Thread) List
-| PID/TID | Name/Role | Key Role |
-|---------|-----------|----------|
-| ...     | ...       | ...      |
+| PID/TID | Name/Role    | Key Role      |
+|---------|--------------|---------------|
+| ...     | ...          | ...           |
 ```
 
 ---
 
 ### Step 2: Potential Bottleneck Analysis
 
-**Input**: Key process (thread) list from Step 1 (at least the **tid**s to collect).
+**Input**: The key process (thread) list from Step 1 (must include all **tids** to be analyzed).
 
-**Actions**:
-1. **Collect**: Call once `scripts/collect_bottleneck_info.py <tid> [tid ...] [--md]` to get a structured summary for those key threads (CPU affinity / allowed CPUs, current CPU/NUMA, thread CPU usage, plus minimal global context like load and CPU/NUMA topology).
-2. **Analyze**: From the summary, analyze potential bottlenecks (topology affinity, L3 contention, cross-NUMA traffic, core-binding concentration, single-NUMA memory pressure, etc.) and output using the template below.
+**Action**:
+1. **Collection**: Call `scripts/collect_bottleneck_info.py <tid> [tid ...] [--md]` once to obtain CPU affinity, allowed CPUs, current CPU/NUMA, and resource usage for these key threads, as well as a global summary. Do not use system data collection commands.
+2. **Analysis**: Based on the summary, analyze potential bottlenecks (topological affinity, L3 cache contention, cross-NUMA communication, binding concentration, single NUMA memory pressure, etc.), and output a report according to the template below.
+**Analysis Points** (see [bottleneck.md](bottleneck.md)): Topological affinity, LLC contention, cross-NUMA communication, binding over-concentration, single-NUMA memory pressure, etc.
 
-**Output**: Potential bottleneck analysis report (markdown), for use in Step 3 to generate binding strategy.
+**Output**: Potential bottleneck analysis report (markdown) for Step 3 strategy generation.
 
-**Bottleneck analysis report template**:
+**Bottleneck Analysis Report Template**:
 
 ```markdown
 # Potential Bottleneck Analysis Report
 
 ## Bottleneck Summary
-(Topology affinity, Cache, Communication, Core-binding distribution, Memory, etc.)
+(Topological affinity, cache, communication, binding distribution, memory, etc.)
 
-## Hotspot Processes (Threads) and Bottlenecks
-| PID | Process (Thread) Name/Role | Main Bottleneck/Basis |
-|-----|----------------------------|------------------------|
-| ... | ...                        | ...                    |
+## Hot Processes (Threads) and Matching Bottlenecks
+| PID | Process (Thread) Name/Role | Main Bottleneck/Evidence         |
+|-----|----------------------------|----------------------------------|
+| ... | ...                        | ...                              |
 ```
-
-**Analysis points** (see [bottleneck.md](bottleneck.md)): topology affinity, LLC contention, cross-NUMA communication, over-concentrated binding, single-NUMA memory pressure.
 
 ---
 
-### Step 3: Generate Core-Binding Strategy
+### Step 3: Core Binding Strategy Generation
 
-**Input**: Key process (thread) list from Step 1 + potential bottleneck analysis report from Step 2.
+**Input**: Step 1 key process (thread) list + Step 2 bottleneck analysis report.
 
-**Action**: From the bottleneck analysis, for each key **PID (or TID)** suggest CPU affinity (taskset) or NUMA binding (numactl); output an **executable command list** plus execution order and notes.
+**Action**: Based on the bottleneck analysis, for each critical **PID (or TID)**, suggest CPU affinity (taskset) or NUMA binding (numactl), outputting an **executable command list**, recommended execution order, and notes.
 
-**Output**: Executable core-binding command list for Step 4.
+**Empirical Summaries**
+   - Operator dispatch threads should **prefer NPU affinity**.
+   - Distribute topology as **physically symmetrically as possible**; the slowest worker determines max latency, so balance workers as evenly as possible.
+   - Operator dispatch threads should **keep NUMA cache exclusive** when possible; allocate as much cache as reasonable to them, migrating others to other NUMAs as resources allow.
+   - Since rules may conflict or require tradeoffs, if the optimal configuration is unclear (e.g., same-NUMA improves affinity but increases cache conflicts), pick one strategy and output what you believe is the best approach.
 
-**Core-binding strategy output template**:
+**Output**: Executable core binding command list for Step 4 execution.
+
+**Core Binding Strategy Output Template**:
 
 ```markdown
 # Core Binding Strategy
 
-## Running Processes (Threads)
-| Process (Thread) / PID | Suggested Command |
-|------------------------|-------------------|
-| ...                    | taskset -cp <cpu_list> <pid> |
+Strategy 1: Focus on Affinity Distribution
+| Process (Thread)/PID | Suggested Command                        |
+|----------------------|------------------------------------------|
+| ...                  | taskset -cp <cpu_list> <pid>             |
+| ...                  | migratepages <pid> <from-nodes> <to-nodes> |
 
-## Execution Order & Notes
+## Save the final script as `bindcore.sh` under the `scripts` directory
 ...
 ```
 
 ---
 
-### Step 4: Implement Core Binding
+### Step 4: Core Binding Implementation
 
-**Input**: Core-binding command list and execution order from Step 3.
+**Input**: The command list and execution order generated in Step 3; ask user whether to proceed.
 
-**Actions**:
-1. Execute binding commands **one by one** (use taskset or numactl for running processes/threads).
-2. **Verify**: For each bound process/thread, run `taskset -p <pid>` or check `Cpus_allowed`/`Mems_allowed` in `/proc/<pid>/status` to confirm alignment with the strategy.
-3. If a command fails: record the failed command and error, continue with the rest; summarize failures in the final report.
+**Action**:
+1. Execute the core binding commands using `bindcore.sh` (apply taskset or numactl to running processes/threads).
+2. **Verification**: For bound processes/threads, run `taskset -p <pid>` or inspect `Cpus_allowed`/`Mems_allowed` fields in `/proc/<pid>/status` to confirm correctness.
+3. If any command fails: record the failed command and error, proceed with the rest; summarize failures in the final report.
 
-**Output**: Execution and verification report (can be merged into "Optimization Result Report").
+**Output**: Execution and verification report (can be merged with the "Optimization Result Report").
 
-**Optimization result report template**:
+**Optimization Result Report Template**:
 
 ```markdown
-# Inference Core Binding Optimization Results Report
+# Inference Core Binding Optimization Result Report
 
-## Key Processes (Threads) and Pre-Binding State
-- List: (same as Step 1)
-- CPU/NUMA summary: (from Step 2 collection)
+## Key Processes (Threads) and Pre-Binding Status
+- List: (Same as Step 1)
+- CPU/NUMA Summary: (From Step 2 data collection)
 
 ## Executed Core Binding Strategy
-- Command list and results (success/failure)
+- Command list and execution results (success/failure)
 
 ## Post-Binding Verification
-| Process (Thread) / PID | Expected CPU/NUMA | Actual (taskset/proc) | Match |
-|------------------------|-------------------|------------------------|-------|
-| ...                    | ...               | ...                    | Yes/No|
+| Process (Thread)/PID | Expected CPU/NUMA | Actual (taskset/proc) | Consistent? |
+|----------------------|-------------------|-----------------------|-------------|
+| ...                  | ...               | ...                   | Yes/No      |
 
 ## Failures (if any)
-- Commands, error info
+- Command, error message
 
 ## Performance Comparison (optional)
-- Pre- and post-binding metrics (from user or monitoring)
+- Before/after metrics (provided by user or monitoring)
 ```
 
 ---
 
 ## Terminology & Consistency
 
-Use consistently: **key process (thread)**, **potential bottleneck analysis**, **core-binding strategy**, **implementation/verification**. Execute steps in order 1→2→3→4; do not skip.
+Enforce the use of: **key process (thread)**, **potential bottleneck analysis**, **core binding strategy**, **implementation/verification**. Follow steps 1→2→3→4 sequentially with no skipping steps.

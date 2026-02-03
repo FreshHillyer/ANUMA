@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """
 单脚本并行采集瓶颈分析所需系统信息，在脚本内对命令输出做 parse，只保留有效结构化信息输出。
-用法: python3 collect_bottleneck_info.py <pid-tid> [pid-tid ...] [--md]
+用法: python3 collect_bottleneck_info.py <tid> [tid ...] [--md]
 输出: JSON 到 stdout（或 --md 输出紧凑 Markdown）
+（pid 由 /proc/<tid>/status 的 Tgid 自动解析）
 """
 import json
 import re
@@ -29,21 +30,38 @@ def _target_key(pid: int, tid: int) -> str:
     return f"{pid}-{tid}"
 
 
-def parse_pid_tid_pairs(args):
+def _pid_from_tid(tid: int) -> int | None:
+    """从 /proc/<tid>/status 的 Tgid 得到 pid；不存在或无法读取则返回 None。"""
+    p = Path(f"/proc/{tid}/status")
+    if not p.exists():
+        return None
+    try:
+        for line in p.read_text().splitlines():
+            if line.startswith("Tgid:"):
+                return int(line.split(":", 1)[-1].strip())
+        return None
+    except Exception:
+        return None
+
+
+def parse_tids(args):
     """
     解析命令行参数为 (pid, tid) 列表。
-    支持格式: <pid>-<tid>
+    输入格式: <tid>（纯数字）；pid 由 /proc/<tid>/status 的 Tgid 自动解析。
     """
     pairs = []
     for a in args:
         s = str(a).strip()
         if not s:
             continue
-        m = re.fullmatch(r"(\d+)-(\d+)", s)
-        if not m:
-            print(f"忽略非 pid-tid 参数: {a}", file=sys.stderr)
+        if not re.fullmatch(r"\d+", s):
+            print(f"忽略非 tid 参数: {a}", file=sys.stderr)
             continue
-        pid, tid = int(m.group(1)), int(m.group(2))
+        tid = int(s)
+        pid = _pid_from_tid(tid)
+        if pid is None:
+            print(f"忽略无效或已退出的 tid: {tid}", file=sys.stderr)
+            continue
         pairs.append((pid, tid))
     # 去重但保持顺序
     seen = set()
@@ -593,12 +611,12 @@ def main():
         fmt = "json"
 
     if not args:
-        print("用法: collect_bottleneck_info.py <pid-tid> [pid-tid ...] [--md]", file=sys.stderr)
+        print("用法: collect_bottleneck_info.py <tid> [tid ...] [--md]", file=sys.stderr)
         sys.exit(1)
 
-    pairs = parse_pid_tid_pairs(args)
+    pairs = parse_tids(args)
     if not pairs:
-        print("未提供有效 pid-tid 对", file=sys.stderr)
+        print("未提供有效 tid", file=sys.stderr)
         sys.exit(1)
 
     data = collect_all(pairs)

@@ -19,7 +19,7 @@ User provides a few **key PIDs/TIDs and their key roles**. Agent then performs: 
 ## Prerequisites & Configuration
 
 - **Environment**: Target is Linux; requires `taskset`, `numactl`, `npu-smi`, `jq`. Core binding and verification run on the target machine.
-- **Collection script**: `scripts/collect_bottleneck_info.py` (single call with **pid-tid pairs**; focuses only on the specified threads; outputs JSON or `--md` summary).
+- **Collection script**: `scripts/collect_bottleneck_info.py` (single call with **tid** list; focuses only on the specified threads; outputs JSON or `--md` summary; pid is resolved from tid by the script).
 
 ---
 
@@ -55,10 +55,10 @@ User provides a few **key PIDs/TIDs and their key roles**. Agent then performs: 
 
 ### Step 2: Potential Bottleneck Analysis
 
-**Input**: Key process (thread) list from Step 1 (at least `pid-tid` pairs).
+**Input**: Key process (thread) list from Step 1 (at least the **tid**s to collect).
 
 **Actions**:
-1. **Collect**: Call once `scripts/collect_bottleneck_info.py <pid-tid> [pid-tid ...] [--md]` to get a structured summary for those key threads (CPU affinity / allowed CPUs, current CPU/NUMA, thread CPU usage, plus minimal global context like load and CPU/NUMA topology).
+1. **Collect**: Call once `scripts/collect_bottleneck_info.py <tid> [tid ...] [--md]` to get a structured summary for those key threads (CPU affinity / allowed CPUs, current CPU/NUMA, thread CPU usage, plus minimal global context like load and CPU/NUMA topology).
 2. **Analyze**: From the summary, analyze potential bottlenecks (topology affinity, L3 contention, cross-NUMA traffic, core-binding concentration, single-NUMA memory pressure, etc.) and output using the template below.
 
 **Output**: Potential bottleneck analysis report (markdown), for use in Step 3 to generate binding strategy.

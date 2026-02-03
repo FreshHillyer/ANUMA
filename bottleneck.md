@@ -1,10 +1,10 @@
 ### 潜在瓶颈分析（详细）
 
-**输入**：用户给出的关键 PID（及可选 TID）及作用；`scripts/collect_bottleneck_info.py <pid1> [pid2 ...] [--md]` 的一次调用输出（JSON 或 Markdown 摘要）。
+**输入**：用户给出的关键 TID 及作用；`scripts/collect_bottleneck_info.py <tid> [tid ...] [--md]` 的一次调用输出（JSON 或 Markdown 摘要）。
 
 **采集方式**：
 
-- 由 Agent **一次调用** `scripts/collect_bottleneck_info.py <pid1> [pid2 ...]`（可选 `--md`），脚本在本地**并行执行**各项只读命令，在脚本内对输出做 **parse**，只保留有效结构化信息，输出**单一摘要**（JSON 或紧凑 Markdown）。Agent 仅根据该摘要做瓶颈分析，**不额外调用工具、不解析冗长原始输出**。
+- 由 Agent **一次调用** `scripts/collect_bottleneck_info.py <tid> [tid ...]`（可选 `--md`），脚本在本地**并行执行**各项只读命令，在脚本内对输出做 **parse**，只保留有效结构化信息，输出**单一摘要**（JSON 或紧凑 Markdown）。Agent 仅根据该摘要做瓶颈分析，**不额外调用工具、不解析冗长原始输出**。（脚本根据 tid 从 `/proc/<tid>/status` 的 Tgid 自动解析 pid。）
 
 **动作**：
 1. 使用上述摘要做**系统状态验证**（CPU 亲和、NUMA 内存、线程分布、负载等）。

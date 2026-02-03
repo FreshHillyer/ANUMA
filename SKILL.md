@@ -1,150 +1,103 @@
 ---
 name: inference-core-binding-optimization
-description: Collects business topology via external API, combines AI inference framework info for hotspot process identification and system state analysis, generates and applies CPU/NUMA core-binding strategy with verification. Use when the user mentions business topology, core binding, inference optimization, hotspot processes, taskset, numactl, or ANUMA inference optimization.
+description: After user provides key PIDs/TIDs and their roles, perform potential bottleneck analysis, generate core-binding strategy, and apply it. Use when user mentions core binding, inference optimization, taskset, numactl, or ANUMA.
 ---
 
-# Inference Core Binding Optimization
+# Inference Core Binding Optimization (Simplified)
 
-Implements the complete workflow of "**Collect Business Topology → Identify Key Business Processes/Threads → Fine-Grained Information Collection → Potential Bottleneck Analysis → Generate Core Binding Strategy → Implement Core Binding → Output Optimization Results**". Topology is obtained from external APIs (nodes, edges, attributes), framework information comes from dialogue or web pages, and core binding is executed and validated by the agent.
+User provides a few **key PIDs/TIDs and their key roles**. Agent then performs: **potential bottleneck analysis → generate core-binding strategy → implement core binding**.
 
 ---
 
 ## When to Use
 
-- When the user mentions business topology, core binding, inference optimization, hotspot processes (threads), taskset, numactl, or ANUMA inference optimization.
-- When you need to identify hotspots in a process (thread) tree or relationship graph and generate/apply CPU/NUMA core-binding strategies accordingly.
+- User mentions core binding, inference optimization, hotspot processes (threads), taskset, numactl, or ANUMA.
+- User can provide PIDs (or TIDs) of key processes/threads and their roles, and wants direct bottleneck analysis and binding implementation.
 
 ---
 
 ## Prerequisites & Configuration
 
-- **Environment**: Target is Linux; requires `taskset`, `numactl`, `npu-smi`, `curl`, and `jq` (for parsing API responses). Core binding and validation are executed on the target machine.
+- **Environment**: Target is Linux; requires `taskset`, `numactl`, `npu-smi`, `jq`. Core binding and verification run on the target machine.
+- **Collection script**: `scripts/collect_bottleneck_info.py` (single call with all PIDs; outputs JSON or `--md` summary).
 
 ---
 
-## Complete Workflow (Seven Steps)
+## Workflow (Four Steps)
 
 | Step | Name | Main Output |
-|------|------|------------|
-| Step 1 | Collect Business Topology | Business topology (nodes, edges, attributes) |
-| Step 2 | Identify Key Business Processes/Threads | List of key inference business processes (threads) |
-| Step 3 | Fine-Grained Information Collection | Key information of processes (threads) |
-| Step 4 | Potential Bottleneck Analysis | Potential bottleneck analysis report |
-| Step 5 | Generate Core Binding Strategy | List of executable core binding commands |
-| Step 6 | Implement Core Binding | Executed result and verification |
-| Step 7 | Output Optimization Results | Optimization report (deliverable) |
+|------|------|-------------|
+| Step 1 | Input key PIDs/TIDs and roles | Key process (thread) list with roles |
+| Step 2 | Potential bottleneck analysis | Bottleneck analysis report |
+| Step 3 | Generate core-binding strategy | Executable binding command list |
+| Step 4 | Implement core binding | Execution and verification report |
 
 ---
 
-### Step 1: Collect Business Topology
+### Step 1: Input Key PIDs/TIDs and Roles
 
-**Action**: Use `scripts/get_topology.py` to obtain topology info (default localhost port 19999 `/graph`, fallback to local `scripts/tmp.json` on failure).
+**Input**: Provided by the user.
 
-**Output**: Current system's business topology (nodes, edges, attributes), for use in subsequent steps.
+**Requirement**: User gives several key **PIDs** (or **TIDs** to bind) and briefly describes each **key role** (e.g. main inference process, Worker, operator-dispatch thread).
+
+**Action**: Organize user input into a "key process (thread) list" for later steps.
+
+**Output template**:
+
+```markdown
+## Key Process (Thread) List
+| PID/TID | Name/Role | Key Role |
+|---------|-----------|----------|
+| ...     | ...       | ...      |
+```
 
 ---
 
-### Step 2: Identify Key Business Processes/Threads
+### Step 2: Potential Bottleneck Analysis
 
-**Input**: Business topology from Step 1 (nodes, edges, attributes) + "Extra AI Inference Framework Info".
-
-**Framework Info Acquisition Methods (choose one or combine)**:
-- **Plain Text Input**: Extract framework name, model name, QPS, known hotspot process (thread) names, role (inference main process/thread/preprocessing/helper), etc. from user dialogues.
-- **Web Information Extraction**: When a user provides a URL, use MCP or available tools to extract page content, refine deployment/binding recommendations, and summarize important CPU/NUMA related info, formatting it as structured summaries.
-
-<!-- **Supplementary Information**: Analysis of vLLM official documentation shows the following design for LLM Engine at process/thread level:
-Key Component Process (Thread) Architecture
-1. LLMEngine and AsyncLLMEngine:
-   - LLMEngine is a synchronous interface, communicates with backend via EngineCoreClient
-   - AsyncLLMEngine is for online services, uses AsyncMPClient
-2. Worker Process Model:
-   - "One process controls one accelerator device"
-   - Each Worker is responsible for a GPU or other accelerator device
-3. Inter-Process Communication:
-   - Uses ZMQ (ZeroMQ) for messaging, ROUTE pattern -->
+**Input**: Key process (thread) list from Step 1 (at least PIDs).
 
 **Actions**:
-1. Use nodes, edges, and attributes from the topology to identify **business processes (threads)** and **corresponding devices** related to inference.
-2. Output the **list of inference business processes (threads)** using the "System State Analysis Report Template" below as input for Step 3.
+1. **Collect**: Call once `scripts/collect_bottleneck_info.py <pid1> [pid2 ...] [--md]` to get structured summary (CPU/NUMA affinity, memory distribution, thread NUMA, load, etc.).
+2. **Analyze**: From the summary, analyze potential bottlenecks (topology affinity, L3 contention, cross-NUMA traffic, core-binding concentration, single-NUMA memory pressure, etc.) and output using the template below.
 
-**Output**: List of inference business processes (threads) (hotspot processes/threads).
+**Output**: Potential bottleneck analysis report (markdown), for use in Step 3 to generate binding strategy.
 
-**System State Analysis Report Template**:
-
-```markdown
-# System State Analysis Report
-
-## List of Key Business Processes (Threads)
-| PID | Process/Thread Name | Role/Basis |
-|-----|--------------------|------------|
-| ... | ...                | ...        |
-
-```
-
----
-
-### Step 3: Fine-Grained Information Collection
-
-**Input**: List of inference business processes (threads) from Step 2.
-
-**Action**: For the above processes (threads), collect fine-grained runtime info (CPU/NUMA affinity, resource consumption, communication patterns, etc.) and organize according to the template below.
-
-**Output**: Key info on hotspot processes (threads), for use in Step 4 bottleneck analysis.
-
-**Fine-Grained Information Report Template**:
-
-```markdown
-
-# Hotspot Processes (Threads) List
-| PID | Process/Thread Name | Role/Basis | Details |
-|-----|--------------------|------------|---------|
-| ... | ...                | ...        | ...     |
-
-```
-
----
-
-### Step 4: Potential Bottleneck Analysis
-
-**Input**: Hotspot processes (threads) and their key info from Step 3. For detailed input, actions, and outputs, see [bottleneck.md](bottleneck.md).
-
-**Action**: Use read-only system commands to validate and summarize the status, analyzing potential bottlenecks in hotspot processes (threads), such as topology affinity, L3 contention, cross-NUMA communication, core binding concentration, or memory pressure within a single NUMA node. Output report using the template below.
-
-**Output**: Potential bottleneck analysis report (markdown), for use in generating core-binding strategy in Step 5.
-
-**Potential Bottleneck Analysis Report Template**:
+**Bottleneck analysis report template**:
 
 ```markdown
 # Potential Bottleneck Analysis Report
 
 ## Bottleneck Summary
- (Topology affinity, Cache, Communication, Core binding distribution, Memory, etc.)
+(Topology affinity, Cache, Communication, Core-binding distribution, Memory, etc.)
 
-## Hotspot Processes (Threads) and Corresponding Bottlenecks
-| PID | Process/Thread Name | Main Bottleneck/Basis |
-|-----|--------------------|----------------------|
-| ... | ...                | ...                  |
+## Hotspot Processes (Threads) and Bottlenecks
+| PID | Process (Thread) Name/Role | Main Bottleneck/Basis |
+|-----|----------------------------|------------------------|
+| ... | ...                        | ...                    |
 ```
+
+**Analysis points** (see [bottleneck.md](bottleneck.md)): topology affinity, LLC contention, cross-NUMA communication, over-concentrated binding, single-NUMA memory pressure.
 
 ---
 
-### Step 5: Generate Core Binding Strategy
+### Step 3: Generate Core-Binding Strategy
 
-**Input**: List of hotspot processes (threads) from Step 2 + potential bottleneck analysis report from Step 4.
+**Input**: Key process (thread) list from Step 1 + potential bottleneck analysis report from Step 2.
 
-**Action**: According to hotspot processes (threads) and bottleneck analysis, give per-key-process (thread) suggestions for CPU affinity (taskset) or NUMA binding (numactl); output an executable command list and execution order.
+**Action**: From the bottleneck analysis, for each key **PID (or TID)** suggest CPU affinity (taskset) or NUMA binding (numactl); output an **executable command list** plus execution order and notes.
 
-**Output**: Executable core-binding command list + applicable PID/process(thread) name + execution order and notes, for implementation in Step 6.
+**Output**: Executable core-binding command list for Step 4.
 
-**Core Binding Strategy Output Template**:
+**Core-binding strategy output template**:
 
 ```markdown
 # Core Binding Strategy
 
 ## Running Processes (Threads)
 | Process (Thread) / PID | Suggested Command |
-|----------------------|-------------------|
-| ...                  | taskset -cp <cpu_list> <pid> |
+|------------------------|-------------------|
+| ...                    | taskset -cp <cpu_list> <pid> |
 
 ## Execution Order & Notes
 ...
@@ -152,53 +105,43 @@ Key Component Process (Thread) Architecture
 
 ---
 
-### Step 6: Implement Core Binding
+### Step 4: Implement Core Binding
 
-**Input**: Core-binding command list and execution order generated in Step 5.
+**Input**: Core-binding command list and execution order from Step 3.
 
 **Actions**:
-1. Execute generated commands **one by one** (for running processes/threads, use taskset/numactl).
-2. **Verification**: For each bound process/thread, run `taskset -p <pid>` or check `Cpus_allowed`/`Mems_allowed` in `/proc/<pid>/status` to confirm compliance with the strategy.
-3. If a command fails: record the failed command and error info, continue with remaining commands, and summarize failures in the Step 7 report.
+1. Execute binding commands **one by one** (use taskset or numactl for running processes/threads).
+2. **Verify**: For each bound process/thread, run `taskset -p <pid>` or check `Cpus_allowed`/`Mems_allowed` in `/proc/<pid>/status` to confirm alignment with the strategy.
+3. If a command fails: record the failed command and error, continue with the rest; summarize failures in the final report.
 
-**Output**: Executed command and verification results, for summary in Step 7.
+**Output**: Execution and verification report (can be merged into "Optimization Result Report").
 
----
-
-### Step 7: Output Optimization Results
-
-**Input**: Hotspot process (thread) list from Step 2, core binding strategy from Step 5, execution and verification results from Step 6.
-
-**Actions**: Use the "Optimization Result Report Template" below to summarize pre-binding state, executed strategies, post-binding verification results, and any failures. If available, fill in the "Performance Comparison" section.
-
-**Output**: Optimization result report (markdown), as the deliverable for this skill.
-
-**Optimization Result Report Template**:
+**Optimization result report template**:
 
 ```markdown
 # Inference Core Binding Optimization Results Report
 
-## Before Core Binding
-- Hotspot processes (threads) list: (same as Step 2)
-- CPU/NUMA state summary: (if collected)
+## Key Processes (Threads) and Pre-Binding State
+- List: (same as Step 1)
+- CPU/NUMA summary: (from Step 2 collection)
 
-## Executed Core Binding Strategies
-- Command list and execution results (success/failure)
+## Executed Core Binding Strategy
+- Command list and results (success/failure)
 
 ## Post-Binding Verification
 | Process (Thread) / PID | Expected CPU/NUMA | Actual (taskset/proc) | Match |
-|------------------------|-------------------|-----------------------|-------|
-| ...                    | ...               | ...                   | Yes/No|
+|------------------------|-------------------|------------------------|-------|
+| ...                    | ...               | ...                    | Yes/No|
 
 ## Failures (if any)
 - Commands, error info
 
 ## Performance Comparison (optional)
-- Pre- and post-binding metrics (provided by user or monitoring)
+- Pre- and post-binding metrics (from user or monitoring)
 ```
 
 ---
 
 ## Terminology & Consistency
 
-Throughout the document, consistently use: **business topology**, **hotspot processes (threads)**, **potential bottleneck analysis**, **core binding strategy**, **implementation/verification**. Align with ANUMA’s "A+K resource affinity isolation optimization" terminology. Inputs and outputs between steps must connect as specified above, do not skip or reorder steps.
+Use consistently: **key process (thread)**, **potential bottleneck analysis**, **core-binding strategy**, **implementation/verification**. Execute steps in order 1→2→3→4; do not skip.

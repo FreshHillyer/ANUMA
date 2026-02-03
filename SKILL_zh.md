@@ -5,7 +5,7 @@ description: Collects business topology via external API, combines AI inference 
 
 # 推理绑核优化
 
-实现「采集业务拓扑 → 热点与状态分析 → 生成绑核策略 → 实施绑核 → 输出优化结果」的完整工作流。拓扑来自外部 API（点、边、属性），框架信息来自对话或网页，绑核由 agent 执行并验证。
+实现「采集业务拓扑 → 关键业务进程(线程)定位 → 细粒度信息采集 → 潜在瓶颈分析 → 生成绑核策略 → 实施绑核 → 输出优化结果」的完整工作流。拓扑来自外部 API（点、边、属性），框架信息来自对话或网页，绑核由 agent 执行并验证。
 
 <!-- 详细 API 约定、绑核命令与报告结构见 [reference.md](reference.md)。 -->
 
@@ -29,22 +29,14 @@ description: Collects business topology via external API, combines AI inference 
 
 ### Step 1：采集系统业务拓扑
 
-<!-- **输入**：拓扑 API 的 base URL、认证方式（对话或环境变量/配置）。
-
-**动作**：
-1. 调用外部 API 获取进程（线程）树与关系图（GET 或 POST 按实际 API 约定）。
-2. 解析响应为**点（nodes）、边（edges）、属性（attributes）**三部分：点即进程（线程）/实体（至少含 id，可选 pid、name、type）；边即关系（source、target，可选 type）；属性为图级或节点级附加信息。
-3. 将结构化拓扑保存为本地 JSON 或保留在上下文中，供 Step 2 使用。
-
-**输出**：结构化拓扑数据（点、边、属性）。若 API 字段名与 reference 示例不同，做字段映射并注明。 -->
-
 **动作** 使用`scripts/get_topology.py` 读取拓扑信息。
 
-**输出**：全面的拓扑信息
+**输出**：当前系统的进程（线程）拓扑信息
 
 ---
 
-### Step 2：推理相关热点进程（线程）识别
+### Step 2：关键业务进程(线程)定位
+
 
 **输入**：Step 1 的拓扑数据 + 「AI 推理框架额外信息」。
 
@@ -52,7 +44,7 @@ description: Collects business topology via external API, combines AI inference 
 - **普通文本输入**：从用户对话中抽取框架名、模型名、QPS、已知热点进程（线程）名、角色（推理主进程、线程/预处理/辅助）等。
 - **网页信息抓取**：用户提供 URL 时，使用 MCP 或可用工具抓取该 URL 内容，提炼与推理部署、绑核建议、推荐 CPU/NUMA 相关的关键信息，整理为结构化摘要。
 
-**补充信息**：vLLM官方文档分析，vLLM的LLM Engine在系统层的进程（线程）架构设计如下：
+<!-- **补充信息**：vLLM官方文档分析，vLLM的LLM Engine在系统层的进程（线程）架构设计如下：
 关键组件进程（线程）架构
 1. LLMEngine与AsyncLLMEngine：
    - LLMEngine是同步接口，通过EngineCoreClient与后端通信
@@ -61,7 +53,7 @@ description: Collects business topology via external API, combines AI inference 
    - 采用"一个进程控制一个加速器设备"的模型
    - 每个Worker负责一个GPU或其他加速器设备
 3. 进程间通信机制：
-   - 基于ZMQ(ZeroMQ)实现消息传递，使用ROUTE
+   - 基于ZMQ(ZeroMQ)实现消息传递，使用ROUTE -->
 
 **动作**：
 1. 结合拓扑中的点、边与属性，识别与推理相关的**业务进程（线程）**和**相关设备**。
@@ -74,7 +66,7 @@ description: Collects business topology via external API, combines AI inference 
 ```markdown
 # 系统状态分析报告
 
-## 业务热点进程（线程）列表
+## 业务关键进程（线程）列表
 | PID | 进程（线程）名 | 角色/依据 |
 |-----|--------|-----------|
 | ... | ...    | ...       |
@@ -83,26 +75,40 @@ description: Collects business topology via external API, combines AI inference 
 
 ---
 
-### Step 3：系统瓶颈分析
+### Step 3：细粒度信息采集
 
-**输入**：Step 2 的推理关键拓扑。详细 输入、动作、输出见 [bottleneck.md](bottleneck.md)。
+**输入**：Step 2 的业务关键进程（线程）。
 
-**输出**：
+**输出**：热点进程（线程）的关键信息
+
+**细粒度信息报告模板**：
+
 ```markdown
-# 系统状态分析报告
 
-## 业务热点进程（线程）列表
+# 业务热点进程（线程）列表
 | PID | 进程（线程）名 | 角色/依据 |  具体信息  |
 |-----|--------|-----------|-----｜
 | ... | ...    | ...       |     ｜
 
-## 潜在瓶颈分析报告
+```
 
 ---
 
-### Step 4：生成绑核策略
+### Step 4：系统瓶颈分析
 
-**输入**：Step 2 的热点进程（线程）列表与系统状态分析报告。
+**输入**：Step 3 的推理关键业务进程，关键信息。详细 输入、动作、输出见 [bottleneck.md](bottleneck.md)。
+
+**输出**：
+```markdown
+
+# 潜在瓶颈分析报告
+
+
+---
+
+### Step 5：生成绑核策略
+
+**输入**：Step 4 的热点进程（线程）列表与系统状态分析报告。
 
 **动作**：根据热点进程（线程）、潜在瓶颈分析，为每个关键**线程**给出 CPU 亲和性（taskset）或 NUMA 绑定（numactl）建议。输出可执行命令列表及执行顺序。
 
@@ -127,7 +133,7 @@ description: Collects business topology via external API, combines AI inference 
 ### Step 5：实施绑核策略
 
 **动作**：
-1. 按 Step 3 生成的命令**逐条执行**（对已运行进程（线程）用 taskset）。
+1. 按 Step 4 生成的命令**逐条执行**（对已运行进程（线程）用 taskset）。
 2. **验证**：对已设置绑核的进程（线程）执行 `taskset -p <pid>` 或查看 `/proc/<pid>/status` 中的 `Cpus_allowed`/`Mems_allowed`，确认与策略一致。
 3. 某条命令失败时：记录失败命令与错误信息，继续其余命令；最后在 Step 5 报告中汇总失败项。
 

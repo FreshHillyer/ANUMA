@@ -370,8 +370,11 @@ def get_ps_thread_parsed(pid_tid_pairs):
 
 def get_npu_smi_topo_parsed():
     """
-    npu-smi info -t topo：直接解析为 NPU、NUMA、CPU affinity 亲和性表（最后一列为 CPU affinity）。
-    只要有 stdout 就返回，含 npu_topo_raw；解析成功则含 npu_numa_affinity，解析失败也保留原始输出便于排查。
+    npu-smi info -t topo：解析矩阵格式，只保留 NPU 与 CPU Affinity（NUMA 亲和）对应关系。
+    格式示例:
+      NPU0  NPU1  ...  CPU Affinity
+      NPU0  X     HCCS ...  144-167
+      NPU1  HCCS  X    ...  144-167
     """
     stdout, _, ok = run_cmd(["npu-smi", "info", "-t", "topo"], timeout=10)
     raw = (stdout or "").strip()
@@ -379,51 +382,32 @@ def get_npu_smi_topo_parsed():
         return None
 
     affinity_table = []
-    lines = [l.strip() for l in raw.splitlines() if l.strip()]
-    if len(lines) >= 2:
-        header_idx = None
-        for idx, line in enumerate(lines):
-            if re.search(r"\bnpu\b", line, re.I) and re.search(r"\bnuma\b", line, re.I):
-                header_idx = idx
-                break
-        if header_idx is not None and header_idx + 1 < len(lines):
-            header_line = lines[header_idx]
-            header_cols = re.split(r"\s{2,}|\t", header_line)
-            npu_idx = numa_idx = cpu_affinity_idx = None
-            for i, col in enumerate(header_cols):
-                c = col.strip().lower()
-                if "npu" in c and npu_idx is None:
-                    npu_idx = i
-                if "numa" in c and numa_idx is None:
-                    numa_idx = i
-                if ("affinity" in c or "cpu" in c) and cpu_affinity_idx is None:
-                    cpu_affinity_idx = i
-            if npu_idx is None or numa_idx is None or cpu_affinity_idx is None:
-                npu_idx, numa_idx, cpu_affinity_idx = -3, -2, -1
-            for line in lines[header_idx + 1 :]:
-                if re.search(r"[A-Za-z]", line) and not line.replace(" ", "").replace("-", "").isdigit():
-                    continue
-                cols = re.split(r"\s{2,}|\t", line)
-                if len(cols) < 3:
-                    cols = line.split()
-                try:
-                    npu_id = cols[npu_idx].strip()
-                    numa_id = cols[numa_idx].strip()
-                    cpu_affinity = cols[cpu_affinity_idx].strip()
-                    if npu_id.isdigit() and numa_id.isdigit():
-                        affinity_table.append(
-                            {"npu_id": int(npu_id), "numa_id": int(numa_id), "cpu_affinity": cpu_affinity}
-                        )
-                except Exception:
-                    pass
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line or line.lower().startswith("legend"):
+            break
+        # 数据行：以 NPU<n> 开头，最后一列为 CPU Affinity（如 144-167）
+        m = re.match(r"NPU(\d+)\s+", line, re.I)
+        if not m:
+            continue
+        npu_id = int(m.group(1))
+        # 按多空格分割，最后一列是 CPU Affinity（如 144-167）
+        parts = re.split(r"\s{2,}|\t", line)
+        if len(parts) >= 2:
+            cpu_affinity = parts[-1].strip()
+            if re.match(r"[\d\-,\s]+$", cpu_affinity) and "-" in cpu_affinity:
+                affinity_table.append({"npu_id": npu_id, "cpu_affinity": cpu_affinity})
 
-    return {"npu_numa_affinity": affinity_table, "npu_topo_raw": raw}
+    return {"npu_numa_affinity": affinity_table} if affinity_table else None
 
 
 def get_npu_smi_info_parsed():
     """
-    npu-smi info：获取完整设备信息并解析 NPU 与 PID 的对应关系。
-    返回: {"npu_smi_info_raw": str, "npu_pid_mapping": [{"npu_id": int, "pid": int}, ...]}
+    npu-smi info：只解析 NPU 与 PID 的对应关系。
+    格式示例（表格带 | 边框）:
+      | NPU     Chip  | Process id    | Process name   | ...
+      | 0       0     | 193855        | python3       | ...
+      | No running processes found in NPU 6  | -> 该 NPU 无 pid
     """
     stdout, _, ok = run_cmd(["npu-smi", "info"], timeout=10)
     text = (stdout or "").strip()
@@ -431,50 +415,35 @@ def get_npu_smi_info_parsed():
         return None
 
     mapping = []
-    # 常见格式1：按块显示，每块有 "NPU 0" / "Card 0" / "card_id 0" 和 "PID 12345" / "Process ID 12345"
-    current_npu = None
+    in_process_table = False
     for line in text.splitlines():
         line_strip = line.strip()
-        # 识别当前 NPU 块：NPU 0, Card 0, card_id 0, Device 0 等
-        m_npu = re.search(r"(?:NPU|Card|card_id|Device)\s*[:\s]+(\d+)", line_strip, re.I)
-        if m_npu:
-            current_npu = int(m_npu.group(1))
-        # 识别 PID：PID 12345, Process ID 12345, pid: 12345
-        m_pid = re.search(r"(?:PID|Process\s*ID|pid)\s*[:\s]+(\d+)", line_strip, re.I)
-        if m_pid and current_npu is not None:
-            mapping.append({"npu_id": current_npu, "pid": int(m_pid.group(1))})
+        if "Process id" in line_strip and "NPU" in line_strip:
+            in_process_table = True
+            continue
+        if in_process_table:
+            if "No running processes" in line_strip and "NPU" in line_strip:
+                m = re.search(r"NPU\s*(\d+)", line_strip, re.I)
+                if m:
+                    mapping.append({"npu_id": int(m.group(1)), "pid": None})
+            elif "|" in line_strip:
+                cells = [c.strip() for c in line_strip.split("|") if c.strip()]
+                if len(cells) >= 3:
+                    try:
+                        npu_id = int(cells[0].split()[0])
+                        pid = int(cells[1].split()[0])
+                        mapping.append({"npu_id": npu_id, "pid": pid})
+                    except (ValueError, IndexError):
+                        pass
+            elif line_strip.startswith("+") and "NPU" not in line_strip:
+                pass
+            elif not line_strip or (line_strip.startswith("|") and "NPU" in line_strip and "Process" in line_strip):
+                pass
+            else:
+                if line_strip.startswith("+") and in_process_table:
+                    break
 
-    # 常见格式2：表格行，多列含 NPU/Card 与 PID（数字列）
-    if not mapping:
-        # 表头含 npu/card 和 pid
-        lines = text.splitlines()
-        header_idx = None
-        for i, line in enumerate(lines):
-            l = line.strip().lower()
-            if ("npu" in l or "card" in l) and "pid" in l:
-                header_idx = i
-                break
-        if header_idx is not None and header_idx + 1 < len(lines):
-            header = re.split(r"\s{2,}|\t", lines[header_idx].strip())
-            npu_col = pid_col = None
-            for j, col in enumerate(header):
-                c = col.lower()
-                if ("npu" in c or "card" in c or "device" in c) and npu_col is None:
-                    npu_col = j
-                if "pid" in c and pid_col is None:
-                    pid_col = j
-            if npu_col is not None and pid_col is not None:
-                for line in lines[header_idx + 1 :]:
-                    parts = re.split(r"\s{2,}|\t", line.strip())
-                    if len(parts) > max(npu_col, pid_col):
-                        try:
-                            npu_id = int(parts[npu_col].strip())
-                            pid = int(parts[pid_col].strip())
-                            mapping.append({"npu_id": npu_id, "pid": pid})
-                        except (ValueError, IndexError):
-                            pass
-
-    return {"npu_smi_info_raw": text, "npu_pid_mapping": mapping} if text else None
+    return {"npu_pid_mapping": mapping} if mapping else None
 
 
 def get_mpstat_parsed():
@@ -681,37 +650,19 @@ def to_md(data):
             lines.append(f"- **{key}**: " + ", ".join(parts))
         lines.append("")
     if "npu_topo" in data:
-        topo = data["npu_topo"]
-        lines.append("### NPU 拓扑 (npu-smi info -t topo)")
-        aff = topo.get("npu_numa_affinity") or []
+        lines.append("### NPU 与 CPU/NUMA 亲和 (npu-smi info -t topo)")
+        aff = data["npu_topo"].get("npu_numa_affinity") or []
         for row in aff:
-            lines.append(f"- NPU {row.get('npu_id')} → NUMA {row.get('numa_id')}, cpu_affinity: {row.get('cpu_affinity', '-')}")
-        if not aff:
-            lines.append("- (表未解析，见下方原始输出)")
-        raw = topo.get("npu_topo_raw") or ""
-        if raw:
-            lines.append("")
-            lines.append("```")
-            lines.append(raw[:1500])
-            if len(raw) > 1500:
-                lines.append("... (截断)")
-            lines.append("```")
+            lines.append(f"- NPU {row.get('npu_id')} → cpu_affinity: {row.get('cpu_affinity', '-')}")
         lines.append("")
     if "npu_smi_info" in data:
-        info = data["npu_smi_info"]
-        mapping = info.get("npu_pid_mapping") or []
+        mapping = data["npu_smi_info"].get("npu_pid_mapping") or []
         if mapping:
             lines.append("### NPU 与 PID 对应关系 (npu-smi info)")
             for m in mapping:
-                lines.append(f"- NPU {m.get('npu_id')} → PID {m.get('pid')}")
+                pid_str = str(m.get("pid")) if m.get("pid") is not None else "(无进程)"
+                lines.append(f"- NPU {m.get('npu_id')} → PID {pid_str}")
             lines.append("")
-        lines.append("### npu-smi info 原始输出")
-        lines.append("```")
-        lines.append((info.get("npu_smi_info_raw") or "")[:2000])
-        if len(info.get("npu_smi_info_raw") or "") > 2000:
-            lines.append("... (截断)")
-        lines.append("```")
-        lines.append("")
     if data.get("errors"):
         lines.append("### 采集失败")
         lines.extend(f"- {e}" for e in data["errors"])
@@ -744,74 +695,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-
-NPU0       NPU1       NPU2       NPU3       NPU4       NPU5       NPU6       NPU7       CPU Affinity
-NPU0       X          HCCS       HCCS       HCCS       HCCS       HCCS       HCCS       HCCS       144-167
-NPU1       HCCS       X          HCCS       HCCS       HCCS       HCCS       HCCS       HCCS       144-167
-NPU2       HCCS       HCCS       X          HCCS       HCCS       HCCS       HCCS       HCCS       96-119
-NPU3       HCCS       HCCS       HCCS       X          HCCS       HCCS       HCCS       HCCS       96-119
-NPU4       HCCS       HCCS       HCCS       HCCS       X          HCCS       HCCS       HCCS       0-23
-NPU5       HCCS       HCCS       HCCS       HCCS       HCCS       X          HCCS       HCCS       0-23
-NPU6       HCCS       HCCS       HCCS       HCCS       HCCS       HCCS       X          HCCS       48-71
-NPU7       HCCS       HCCS       HCCS       HCCS       HCCS       HCCS       HCCS       X          48-71
-
-Legend:
-
-  X    = Self
-  SYS  = Path traversing PCIe and NUMA nodes. Nodes are connected through SMP, such as QPI, UPI.
-  PHB  = Path traversing PCIe and the PCIe host bridge of a CPU.
-  PIX  = Path traversing a single PCIe switch
-  PXB  = Path traversing multipul PCIe switches
-  HCCS = Connection traversing HCCS.
-  NA   = Unknown relationship.
-
-  +------------------------------------------------------------------------------------------------+
-| npu-smi 24.1.rc3                 Version: 24.1.rc3                                             |
-+---------------------------+---------------+----------------------------------------------------+
-| NPU   Name                | Health        | Power(W)    Temp(C)           Hugepages-Usage(page)|
-| Chip                      | Bus-Id        | AICore(%)   Memory-Usage(MB)  HBM-Usage(MB)        |
-+===========================+===============+====================================================+
-| 0     910B3               | OK            | 96.3        50                0    / 0             |
-| 0                         | 0000:C1:00.0  | 0           0    / 0          63676/ 65536         |
-+===========================+===============+====================================================+
-| 1     910B3               | OK            | 93.6        55                0    / 0             |
-| 0                         | 0000:C2:00.0  | 0           0    / 0          63676/ 65536         |
-+===========================+===============+====================================================+
-| 2     910B3               | OK            | 91.6        52                0    / 0             |
-| 0                         | 0000:81:00.0  | 0           0    / 0          63794/ 65536         |
-+===========================+===============+====================================================+
-| 3     910B3               | OK            | 95.2        51                0    / 0             |
-| 0                         | 0000:82:00.0  | 0           0    / 0          63794/ 65536         |
-+===========================+===============+====================================================+
-| 4     910B3               | OK            | 337.2       73                0    / 0             |
-| 0                         | 0000:01:00.0  | 66          0    / 0          59898/ 65536         |
-+===========================+===============+====================================================+
-| 5     910B3               | OK            | 290.9       69                0    / 0             |
-| 0                         | 0000:02:00.0  | 9           0    / 0          59895/ 65536         |
-+===========================+===============+====================================================+
-| 6     910B3               | OK            | 99.6        57                0    / 0             |
-| 0                         | 0000:41:00.0  | 0           0    / 0          3375 / 65536         |
-+===========================+===============+====================================================+
-| 7     910B3               | OK            | 94.9        55                0    / 0             |
-| 0                         | 0000:42:00.0  | 0           0    / 0          3374 / 65536         |
-+===========================+===============+====================================================+
-+---------------------------+---------------+----------------------------------------------------+
-| NPU     Chip              | Process id    | Process name             | Process memory(MB)      |
-+===========================+===============+====================================================+
-| 0       0                 | 193855        | python3                  | 60345                   |
-+===========================+===============+====================================================+
-| 1       0                 | 193856        | python3                  | 60345                   |
-+===========================+===============+====================================================+
-| 2       0                 | 193857        | python3                  | 60473                   |
-+===========================+===============+====================================================+
-| 3       0                 | 193858        | python3                  | 60473                   |
-+===========================+===============+====================================================+
-| 4       0                 | 2514877       | python                   | 56562                   |
-+===========================+===============+====================================================+
-| 5       0                 | 2514878       | python                   | 56562                   |
-+===========================+===============+====================================================+
-| No running processes found in NPU 6                                                            |
-+===========================+===============+====================================================+
-| No running processes found in NPU 7                                                            |
-+===========================+===============+====================================================+

@@ -448,45 +448,52 @@ def get_mpstat_parsed():
     return None
 
 
-def get_perf_llc_parsed(pids):
-    """
-    perf stat -e LLC-load,LLC-load-misses -p <pids> sleep 2：解析为计数（若权限允许）。
-    输出格式示例:
-      Performance counter stats for process id '193855':
-           4,966,779      LLC-load
-           3,520,375      LLC-load-misses                  #   70.88% of all LL-cache accesses
-       2.003142400 seconds time elapsed
-    """
-    if not pids:
-        return None
-    stdout, stderr, ok = run_cmd(
-        ["perf", "stat", "-e", "LLC-load,LLC-load-misses", "-p", ",".join(str(p) for p in pids), "sleep", "2"],
-        timeout=15,
-    )
-    # perf stat 通常输出到 stderr
-    text = (stdout or "") + "\n" + (stderr or "")
+def _parse_perf_llc_text(text):
+    """从单次 perf stat 的 stdout+stderr 文本解析 LLC-load / LLC-load-misses 等，返回单条记录 dict。"""
     out = {}
-    # 数字（可含逗号）+ 空白 + 事件名（行尾或后跟空白/#）
     for m in re.finditer(r"\s*(\d[\d,]*)\s+(LLC-load-misses|LLC-load)(?:\s|#|$)", text):
         num_str = m.group(1).replace(",", "")
         try:
             out[m.group(2)] = int(num_str)
         except ValueError:
             pass
-    # 解析 "70.88% of all LL-cache accesses"
     pct_m = re.search(r"#\s*([\d.]+)\s*%\s*of\s*all\s*LL-cache\s*accesses", text, re.I)
     if pct_m:
         try:
             out["llc_miss_rate_pct"] = float(pct_m.group(1))
         except ValueError:
             pass
-    # 解析 "2.003142400 seconds time elapsed"
     elapsed_m = re.search(r"([\d.]+)\s*seconds\s*time\s*elapsed", text, re.I)
     if elapsed_m:
         try:
             out["time_elapsed_seconds"] = float(elapsed_m.group(1))
         except ValueError:
             pass
+    return out if out else None
+
+
+def get_perf_llc_parsed(pid_tid_pairs):
+    """
+    按 tid 分别采集：perf stat -e LLC-load,LLC-load-misses -t <tid> sleep 2。
+    返回 dict[key] = {LLC-load, LLC-load-misses, llc_miss_rate_pct?, time_elapsed_seconds?}，key 为 pid-tid。
+    """
+    if not pid_tid_pairs:
+        return None
+    out = {}
+    def one_tid(pid, tid):
+        stdout, stderr, ok = run_cmd(
+            ["perf", "stat", "-e", "LLC-load,LLC-load-misses", "-t", str(tid), "sleep", "2"],
+            timeout=15,
+        )
+        text = (stdout or "") + "\n" + (stderr or "")
+        rec = _parse_perf_llc_text(text) if ok else None
+        return _target_key(pid, tid), rec
+    with ThreadPoolExecutor(max_workers=min(8, len(pid_tid_pairs))) as ex:
+        futures = [ex.submit(one_tid, pid, tid) for pid, tid in pid_tid_pairs]
+        for fut in as_completed(futures):
+            key, rec = fut.result()
+            if rec:
+                out[key] = rec
     return out if out else None
 
 
@@ -505,7 +512,7 @@ def collect_all(pid_tid_pairs):
         "numastat_raw": None,      # numastat -p <pid> 原始输出（仅按 pid 查）
         "npu_topo": None,            # npu-smi 简短摘要
         "mpstat": None,             # avg_idle 或 idle_pct_per_cpu_sample
-        "perf_llc": None,            # LLC-load, LLC-load-misses（若有）
+        "perf_llc": None,            # 按 pid-tid：LLC-load, LLC-load-misses, llc_miss_rate_pct, time_elapsed_seconds
         "errors": [],
     }
 
@@ -526,7 +533,7 @@ def collect_all(pid_tid_pairs):
             ex.submit(run_one, "numastat", lambda: get_numastat_raw(pid_tid_pairs)),
             ex.submit(run_one, "npu_topo", get_npu_smi_topo_parsed),
             ex.submit(run_one, "mpstat", get_mpstat_parsed),
-            ex.submit(run_one, "perf_llc", lambda: get_perf_llc_parsed(pids)),
+            ex.submit(run_one, "perf_llc", lambda: get_perf_llc_parsed(pid_tid_pairs)),
         ]
         for fut in as_completed(futures):
             name, data, err = fut.result()
@@ -612,13 +619,15 @@ def to_md(data):
     if "mpstat" in data:
         lines.append(f"- **mpstat 摘要**: avg_idle_pct={data['mpstat'].get('avg_idle_pct')}%")
     if "perf_llc" in data:
-        plc = data["perf_llc"]
-        parts = [f"LLC-load={plc.get('LLC-load')}", f"LLC-load-misses={plc.get('LLC-load-misses')}"]
-        if plc.get("llc_miss_rate_pct") is not None:
-            parts.append(f"miss_rate%={plc['llc_miss_rate_pct']}")
-        if plc.get("time_elapsed_seconds") is not None:
-            parts.append(f"time_elapsed_s={plc['time_elapsed_seconds']}")
-        lines.append("- **LLC (perf)**: " + ", ".join(parts))
+        lines.append("### LLC (perf，按 tid 区分)")
+        for key, plc in data["perf_llc"].items():
+            parts = [f"LLC-load={plc.get('LLC-load')}", f"LLC-load-misses={plc.get('LLC-load-misses')}"]
+            if plc.get("llc_miss_rate_pct") is not None:
+                parts.append(f"miss_rate%={plc['llc_miss_rate_pct']}")
+            if plc.get("time_elapsed_seconds") is not None:
+                parts.append(f"time_elapsed_s={plc['time_elapsed_seconds']}")
+            lines.append(f"- **{key}**: " + ", ".join(parts))
+        lines.append("")
     if "npu_topo" in data:
         lines.append("### NPU 拓扑摘要")
         for ln in data["npu_topo"].get("raw_lines", [])[:10]:

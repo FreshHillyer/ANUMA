@@ -4,18 +4,22 @@
 
 **输入**：Step 3 的热点进程（线程）及其关键信息（推理业务相关的关键拓扑、关键进程（线程））。
 
+**采集方式（降低 LLM 并发/解析/token 消耗）**：
+
+- 由 Agent **一次调用** `scripts/collect_bottleneck_info.py <pid1> [pid2 ...]`，脚本在本地**并行执行**各项只读命令，在脚本内对输出做 **parse**，只保留有效结构化信息，输出**单一摘要**（JSON 或 `--md` 紧凑 Markdown）。Agent 仅根据该摘要做瓶颈分析，无需多次调工具、不解析冗长原始输出，省 token。
+- **原始命令列表**：以下命令供脚本实现或人工排查使用；若由 LLM 直接逐条执行，存在无法并发、解析冗长、消耗 token 的问题，故不推荐。
+
 **动作**：
-1. 使用系统只读命令做**系统状态验证与摘要**，这些信息需要并行进行采集：
-   - `mpstat -p <pids> 1`查看各CPU使用率
-   - `cat /sys/devices/virtual/workqueue/dev<id>_sq_send_wq/cpumask`查看NPU的CANN驱动CPU分布
-   - `perf stat -e LLC-load,LLC-load-misses -p <pids>` 采集LLC-load/LLC-load-misses 的数目
-   - `numastat -p <pids>` 采集进程的内存申请分布
-   - `cat /proc/<pids>/task/<tids>/stat | awk '{print $39}'`查看进程/线程当前运行在的cpu位置
-   - `taskset -p` 采集指定进程（线程）的CPU亲和信息
-   - `npu-smi info -t topo` 查看NPU的卡和NUMA的拓扑亲和
-   - `lscpu`（CPU/NUMA 拓扑）查看系统资源拓扑
-   - `top -bn1` 或 `ps`（进程（线程） CPU 占用）、`cat /proc/loadavg`（负载）
-   - 其他你认为可能影响性能表现的信息
+1. **系统状态验证与摘要**（建议通过脚本并行采集，数据源对应关系）：
+   - `mpstat -p <pids> 1` → 各 CPU 使用率
+   - `cat /sys/devices/virtual/workqueue/dev<id>_sq_send_wq/cpumask` → NPU CANN 驱动 CPU 分布
+   - `perf stat -e LLC-load,LLC-load-misses -p <pids>` → LLC-load / LLC-load-misses 数目
+   - `numastat -p <pids>` → 进程内存申请分布
+   - `cat /proc/<pids>/task/<tids>/stat | awk '{print $39}'` → 进程/线程当前运行 CPU
+   - `taskset -p <pid>` → 进程 CPU 亲和
+   - `npu-smi info -t topo` → NPU 与 NUMA 拓扑亲和
+   - `lscpu` → CPU/NUMA 拓扑
+   - `top -bn1` / `ps`、`cat /proc/loadavg` → 进程占用与负载
    
 2. 分析当前的 **业务热点进程（线程）信息**，着重分析其中的潜在瓶颈，包括但不限于
    - 拓扑亲和分配错误导致算子下发速度降低

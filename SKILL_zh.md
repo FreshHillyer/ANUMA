@@ -202,10 +202,3 @@ description: Collects business topology via external API, combines AI inference 
 ## 术语与一致性
 
 全文统一使用：**业务拓扑**、**热点进程（线程）**、**潜在瓶颈分析**、**绑核策略**、**实施/验证**。与 ANUMA 的「A+K 资源亲和隔离优化」表述对齐。步骤间输入/输出按上表衔接，避免跳步或颠倒顺序。
-
----
-
-## 可后续扩展
-
-- 在 `scripts/` 下添加或扩展脚本封装拓扑 API 调用与解析（见 reference.md）。
-- 若需回滚绑核，在 Step 6 实施前保存原始亲和性，并在 reference 中补充恢复命令规范。

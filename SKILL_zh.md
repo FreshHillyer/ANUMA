@@ -7,8 +7,6 @@ description: Collects business topology via external API, combines AI inference 
 
 实现「**采集业务拓扑 → 关键业务进程(线程)定位 → 细粒度信息采集 → 潜在瓶颈分析 → 生成绑核策略 → 实施绑核 → 输出优化结果**」的完整工作流。拓扑来自外部 API（点、边、属性），框架信息来自对话或网页，绑核由 agent 执行并验证。
 
-<!-- 详细 API 约定、绑核命令与报告结构见 [reference.md](reference.md)。 -->
-
 ---
 
 ## 何时使用

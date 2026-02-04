@@ -170,20 +170,8 @@ def parse_lscpu(text):
             m = re.match(r"NUMA node(\d+)\s+CPU\(s\)", key)
             if m:
                 node_id = int(m.group(1))
-                cpu_list_raw = val.replace(",", " ")
-                cpus = []
-                # 支持像 0-23 或 24,25,26,27 或 0-11,24-35 这种格式
-                for part in cpu_list_raw.split():
-                    if "-" in part:
-                        start, end = part.split("-", 1)
-                        try:
-                            cpus.extend(range(int(start), int(end)+1))
-                        except Exception:
-                            pass
-                    elif part.isdigit():
-                        cpus.append(int(part))
-                if cpus:
-                    numa_cpu_map[node_id] = sorted(set(cpus))
+                # 直接保存原始字符串格式，比如"0-23"
+                numa_cpu_map[node_id] = val
     if numa_cpu_map:
         out["numa_cpu_map"] = numa_cpu_map
     return out if out else None
@@ -578,7 +566,6 @@ def to_md(data):
         lines.append(f"- **负载**: 1m={l.get('load_1m')} 5m={l.get('load_5m')} 15m={l.get('load_15m')}")
     if "lscpu" in data:
         lines.append(f"- **CPU 拓扑**: {data['lscpu']}")
-        lines.append(f"- **NUMA 拓扑**: {data['lscpu'].get('numa_cpu_map')}")
     lines.append("")
     if "cpu_affinity" in data:
         lines.append("### CPU 亲和 (taskset)")

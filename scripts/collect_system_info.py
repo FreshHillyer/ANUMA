@@ -132,10 +132,13 @@ def parse_loadavg(text):
 
 
 def parse_lscpu(text):
-    """解析 lscpu 输出：只保留 CPU 数、NUMA 节点数、每核线程、每 socket 核数。"""
+    """
+    解析 lscpu 输出：保留 CPU 数、NUMA 节点数、每核线程、每 socket 核数，以及各 NUMA 节点的 CPU 对应关系。
+    """
     if not text:
         return None
     out = {}
+    numa_cpu_map = {}
     for line in text.splitlines():
         if ":" not in line:
             continue
@@ -161,7 +164,30 @@ def parse_lscpu(text):
                 out["cores_per_socket"] = int(val)
             except ValueError:
                 pass
+        # 提取 NUMA 节点与 CPU 对应关系，如 "NUMA node0 CPU(s):     0-23"
+        elif key.startswith("NUMA node") and "CPU(s)" in key:
+            import re
+            m = re.match(r"NUMA node(\d+)\s+CPU\(s\)", key)
+            if m:
+                node_id = int(m.group(1))
+                cpu_list_raw = val.replace(",", " ")
+                cpus = []
+                # 支持像 0-23 或 24,25,26,27 或 0-11,24-35 这种格式
+                for part in cpu_list_raw.split():
+                    if "-" in part:
+                        start, end = part.split("-", 1)
+                        try:
+                            cpus.extend(range(int(start), int(end)+1))
+                        except Exception:
+                            pass
+                    elif part.isdigit():
+                        cpus.append(int(part))
+                if cpus:
+                    numa_cpu_map[node_id] = sorted(set(cpus))
+    if numa_cpu_map:
+        out["numa_cpu_map"] = numa_cpu_map
     return out if out else None
+
 
 
 def parse_numastat(text, pids):
@@ -228,34 +254,6 @@ def get_numastat_raw(pid_tid_pairs):
         return None
     return stdout.strip()
 
-
-def get_lscpu_numa_mapping():
-    """
-    用 lscpu -p=CPU,NODE 得到 NUMA 与 CPU 的对应关系。
-    返回: {numa_id: [cpuid, ...]}，便于 JSON 与展示。
-    """
-    stdout, _, ok = run_cmd(["lscpu", "-p=CPU,NODE"], timeout=5)
-    if not ok or not stdout:
-        return None
-    mapping = {}
-    for line in stdout.strip().splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        fields = line.split(",")
-        if len(fields) != 2:
-            continue
-        try:
-            cpu_id = int(fields[0])
-            numa_id = int(fields[1])
-            mapping.setdefault(numa_id, []).append(cpu_id)
-        except Exception:
-            continue
-    if not mapping:
-        return None
-    for k in mapping:
-        mapping[k] = sorted(mapping[k])
-    return mapping
 
 
 def get_task_current_cpu_parsed(pid_tid_pairs):
@@ -491,7 +489,6 @@ def collect_all(pid_tid_pairs):
         "cpus_allowed": None,        # /proc task status mask per pid-tid
         "loadavg": None,            # {load_1m, load_5m, load_15m}
         "lscpu": None,              # {cpus, numa_nodes, ...}
-        "lscpu_numa_mapping": None,  # lscpu -p=CPU,NODE：NUMA 与 CPU 对应关系
         "task_current_cpu": None,   # per pid-tid current_cpu
         "ps_thread": None,          # per pid-tid pcpu/psr
         "numastat_raw": None,      # numastat -p <pid> 原始输出（仅按 pid 查）
@@ -514,7 +511,6 @@ def collect_all(pid_tid_pairs):
             ex.submit(run_one, "cpus_allowed", lambda: get_task_cpus_allowed_parsed(pid_tid_pairs)),
             ex.submit(run_one, "loadavg", lambda: parse_loadavg(Path("/proc/loadavg").read_text() if Path("/proc/loadavg").exists() else "")),
             ex.submit(run_one, "lscpu", lambda: parse_lscpu(run_cmd(["lscpu"], timeout=5)[0])),
-            ex.submit(run_one, "lscpu_numa_mapping", get_lscpu_numa_mapping),
             ex.submit(run_one, "task_cpu", lambda: get_task_current_cpu_parsed(pid_tid_pairs)),
             ex.submit(run_one, "ps_thread", lambda: get_ps_thread_parsed(pid_tid_pairs)),
             ex.submit(run_one, "numastat", lambda: get_numastat_raw(pid_tid_pairs)),
@@ -536,8 +532,6 @@ def collect_all(pid_tid_pairs):
                     result["loadavg"] = data
                 elif name == "lscpu":
                     result["lscpu"] = data
-                elif name == "lscpu_numa_mapping":
-                    result["lscpu_numa_mapping"] = data
                 elif name == "task_cpu":
                     result["task_current_cpu"] = data
                 elif name == "ps_thread":
@@ -584,11 +578,7 @@ def to_md(data):
         lines.append(f"- **负载**: 1m={l.get('load_1m')} 5m={l.get('load_5m')} 15m={l.get('load_15m')}")
     if "lscpu" in data:
         lines.append(f"- **CPU 拓扑**: {data['lscpu']}")
-    if "lscpu_numa_mapping" in data:
-        lines.append("- **CPU 与 NUMA 对应 (lscpu -p=CPU,NODE)**:")
-        for numa_id in sorted(data["lscpu_numa_mapping"].keys()):
-            cpus = data["lscpu_numa_mapping"][numa_id]
-            lines.append(f"  - NUMA node {numa_id}: CPUs {cpus}")
+        lines.append(f"- **NUMA 拓扑**: {data['lscpu'].get('numa_cpu_map')}")
     lines.append("")
     if "cpu_affinity" in data:
         lines.append("### CPU 亲和 (taskset)")

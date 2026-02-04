@@ -52,7 +52,7 @@ description: 用户提供关键 PID/TID 及作用后，进行潜在瓶颈分析�
 **输入**：Step 1 的关键进程（线程）列表（至少包含要采集的 **tid**）。
 
 **动作**：
-1. **打流以维持业务压力**：读取 `config/load_command.yaml` 中的 `load_command`（如 `docker exec <容器> sh -c "xxx.sh"`），在**采集系统信息前约 20 秒**启动该命令（建议后台运行，使采集期间持续存在业务压力）。等待约 20 秒后再执行采集。
+1. **打流以维持业务压力**：读取 `config/load_command.yaml` 中的 `load_command`（如 `docker exec <容器> sh -c "xxx.sh"`），在**采集系统信息前约 20 秒**启动该命令（必须后台运行，使采集期间持续存在业务压力）。等待约 20 秒后再执行采集。
 2. **采集**：由 Agent **一次调用** `scripts/collect_system_info.py <tid> [tid ...]`（可选 `--md`），脚本在本地**并行执行**各项只读命令，在脚本内对输出做 **parse**，只保留有效结构化信息，输出**单一摘要**（JSON 或紧凑 Markdown）。**不额外调用工具、不解析冗长原始输出**。
 
 **输出**：输出脚本给出的系统的信息
@@ -104,7 +104,7 @@ description: 用户提供关键 PID/TID 及作用后，进行潜在瓶颈分析�
 - Worker进程的分布和CPU拓扑 **物理对称**，保持各个Worker时延类似
 - 相邻NUMA之间的物理距离更近，在NPU亲和NUMA的压力较大时候，可以将亲近的线程迁移到相邻NUMA
 
-**输出**：可执行的绑核脚本，将最终脚本以`bindcore.sh`存在`scripts`目录下，供 Step 4 实施。
+**输出**：可执行的绑核脚本，将最终脚本以`bindcore.sh`存在`scripts`目录下，供 Step 4 实施。参考`reference/bindcore.sh`
 
 **绑核策略输出模板**：
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 单脚本并行采集瓶颈分析所需系统信息，在脚本内对命令输出做 parse，只保留有效结构化信息输出。
-用法: python3 collect_bottleneck_info.py <tid> [tid ...] [--md]
+用法: python3 collect_system_info.py <tid> [tid ...] [--md]
 输出: JSON 到 stdout（或 --md 输出紧凑 Markdown）
 （pid 由 /proc/<tid>/status 的 Tgid 自动解析）
 """
@@ -229,36 +229,14 @@ def get_numastat_raw(pid_tid_pairs):
     return stdout.strip()
 
 
-def _cpu_to_numa_map():
-    """构建 CPU id -> NUMA node id 映射（node_id 或 topology/node_id）。"""
-    m = {}
-    sys_cpu = Path("/sys/devices/system/cpu")
-    if not sys_cpu.exists():
-        return m
-    for d in sys_cpu.iterdir():
-        if not d.name.startswith("cpu") or not d.name[3:].isdigit():
-            continue
-        cpu_id = int(d.name[3:])
-        for node_file in (d / "node_id", d / "topology" / "node_id"):
-            if node_file.exists():
-                try:
-                    m[cpu_id] = int(node_file.read_text().strip())
-                except (ValueError, OSError):
-                    pass
-                break
-    return m
-
-
-def _parse_lscpu_numa_mapping():
+def get_lscpu_numa_mapping():
     """
-    解析 lscpu，得到 NUMA node 到 cpu 列表的映射 {numa_id: set([cpuid, ...])}
-    例如: {0: {0,1,2,3}, 1:{4,5,6,7}}
+    用 lscpu -p=CPU,NODE 得到 NUMA 与 CPU 的对应关系。
+    返回: {numa_id: [cpuid, ...]}，便于 JSON 与展示。
     """
     stdout, _, ok = run_cmd(["lscpu", "-p=CPU,NODE"], timeout=5)
     if not ok or not stdout:
-        return {}
-
-    # lscpu -p=CPU,NODE 输出以 "#" 开头为注释
+        return None
     mapping = {}
     for line in stdout.strip().splitlines():
         line = line.strip()
@@ -270,9 +248,13 @@ def _parse_lscpu_numa_mapping():
         try:
             cpu_id = int(fields[0])
             numa_id = int(fields[1])
-            mapping.setdefault(numa_id, set()).add(cpu_id)
+            mapping.setdefault(numa_id, []).append(cpu_id)
         except Exception:
             continue
+    if not mapping:
+        return None
+    for k in mapping:
+        mapping[k] = sorted(mapping[k])
     return mapping
 
 
@@ -509,6 +491,7 @@ def collect_all(pid_tid_pairs):
         "cpus_allowed": None,        # /proc task status mask per pid-tid
         "loadavg": None,            # {load_1m, load_5m, load_15m}
         "lscpu": None,              # {cpus, numa_nodes, ...}
+        "lscpu_numa_mapping": None,  # lscpu -p=CPU,NODE：NUMA 与 CPU 对应关系
         "task_current_cpu": None,   # per pid-tid current_cpu
         "ps_thread": None,          # per pid-tid pcpu/psr
         "numastat_raw": None,      # numastat -p <pid> 原始输出（仅按 pid 查）
@@ -531,6 +514,7 @@ def collect_all(pid_tid_pairs):
             ex.submit(run_one, "cpus_allowed", lambda: get_task_cpus_allowed_parsed(pid_tid_pairs)),
             ex.submit(run_one, "loadavg", lambda: parse_loadavg(Path("/proc/loadavg").read_text() if Path("/proc/loadavg").exists() else "")),
             ex.submit(run_one, "lscpu", lambda: parse_lscpu(run_cmd(["lscpu"], timeout=5)[0])),
+            ex.submit(run_one, "lscpu_numa_mapping", get_lscpu_numa_mapping),
             ex.submit(run_one, "task_cpu", lambda: get_task_current_cpu_parsed(pid_tid_pairs)),
             ex.submit(run_one, "ps_thread", lambda: get_ps_thread_parsed(pid_tid_pairs)),
             ex.submit(run_one, "numastat", lambda: get_numastat_raw(pid_tid_pairs)),
@@ -552,6 +536,8 @@ def collect_all(pid_tid_pairs):
                     result["loadavg"] = data
                 elif name == "lscpu":
                     result["lscpu"] = data
+                elif name == "lscpu_numa_mapping":
+                    result["lscpu_numa_mapping"] = data
                 elif name == "task_cpu":
                     result["task_current_cpu"] = data
                 elif name == "ps_thread":
@@ -598,6 +584,11 @@ def to_md(data):
         lines.append(f"- **负载**: 1m={l.get('load_1m')} 5m={l.get('load_5m')} 15m={l.get('load_15m')}")
     if "lscpu" in data:
         lines.append(f"- **CPU 拓扑**: {data['lscpu']}")
+    if "lscpu_numa_mapping" in data:
+        lines.append("- **CPU 与 NUMA 对应 (lscpu -p=CPU,NODE)**:")
+        for numa_id in sorted(data["lscpu_numa_mapping"].keys()):
+            cpus = data["lscpu_numa_mapping"][numa_id]
+            lines.append(f"  - NUMA node {numa_id}: CPUs {cpus}")
     lines.append("")
     if "cpu_affinity" in data:
         lines.append("### CPU 亲和 (taskset)")
@@ -665,7 +656,7 @@ def main():
         fmt = "json"
 
     if not args:
-        print("用法: collect_bottleneck_info.py <tid> [tid ...] [--md]", file=sys.stderr)
+        print("用法: collect_system_info.py <tid> [tid ...] [--md]", file=sys.stderr)
         sys.exit(1)
 
     pairs = parse_tids(args)

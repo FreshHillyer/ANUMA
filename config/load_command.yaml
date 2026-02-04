@@ -1,0 +1,6 @@
+# 打流 / 采集最终效果 命令配置
+# 用于在采集系统信息前启动业务压力，此命令会随环境变化而修改
+
+# 在容器内执行打流脚本（示例：vllm 容器内跑 xxx.sh）
+# Agent 会在「收集系统信息」前约 20 秒启动此命令，以保持采集时有业务压力
+load_command: 'docker exec vllm_test-hubin sh -c "cd /workspace/vllm-ascend; bash benchmarks/scripts/run-performance-benchmarks.sh"'

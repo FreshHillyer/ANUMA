@@ -389,8 +389,6 @@ def get_npu_smi_info_parsed():
                     mapping.append({"npu_id": npu_id, "pid": pid})
                 except (ValueError, IndexError):
                     pass
-        elif line_strip.startswith("+") and "NPU" not in line_strip:
-            break
     return {"npu_pid_mapping": mapping} if mapping else None
 
 

@@ -95,6 +95,60 @@ def parse_tids(args):
 # 解析器：纯函数，输入文本输出结构化数据
 # ---------------------------------------------------------------------------
 
+def parse_npu_topo_numa_mapping(npu_topo_raw, lscpu_parsed):
+    """
+    从 npu-smi info -t topo 的文本和 lscpu 结果，尽量获取 NPU 的 CPU Affinity 映射 NUMA。
+    假设 topo 原始文本中有 "CPU Affinity: 0-15" 导致 [0-15] 这些CPU全部属于该NPU，
+    再用 lscpu 的 NUMA 信息判断这些CPU属于哪个NUMA node。
+    返回: npu_numa_mapping = {npu_id: {"cpu_affinity": [cpu, ...], "numa_nodes": [node, ...]}}
+    """
+    # 先找到"NPU"和"CPU Affinity"所在行
+    if not npu_topo_raw or not lscpu_parsed:
+        return {}
+
+    numa_cpu_map = lscpu_parsed.get("numa_cpu_map", {})
+    # 解析 NUMA node -> set(cpu)
+    node_cpu = {}
+    for node_id, cpu_str in numa_cpu_map.items():
+        cpu_set = set()
+        for part in cpu_str.split(','):
+            part = part.strip()
+            if '-' in part:
+                start, end = [int(x) for x in part.split('-')]
+                cpu_set.update(range(start, end + 1))
+            elif part != '':
+                cpu_set.add(int(part))
+        node_cpu[int(node_id)] = cpu_set
+
+    # 解析 NPU 拓扑
+    npu_affinity = {}
+    lines = npu_topo_raw.splitlines()
+    npu_id = None
+    for line in lines:
+        m = re.match(r"^\s*NPU\s*(\d+)", line, re.I)
+        if m:
+            npu_id = int(m.group(1))
+        aff_m = re.search(r"CPU\s*Affinity\s*:\s*([0-9,\-\s]+)", line)
+        if npu_id is not None and aff_m:
+            cpu_str = aff_m.group(1).replace(' ', '')
+            cpu_list = []
+            for part in cpu_str.split(','):
+                if '-' in part:
+                    start, end = [int(x) for x in part.split('-')]
+                    cpu_list += list(range(start, end + 1))
+                elif part != '':
+                    cpu_list.append(int(part))
+            # 计算这些CPU属于哪些NUMA
+            numa_nodes = set()
+            for node, cpus in node_cpu.items():
+                if set(cpu_list) & cpus:
+                    numa_nodes.add(node)
+            npu_affinity[npu_id] = {
+                "cpu_affinity": sorted(cpu_list),
+                "numa_nodes": sorted(list(numa_nodes))
+            }
+            npu_id = None  # reset, only one affinity each NPU
+    return npu_affinity
 
 def parse_loadavg(text):
     """解析 /proc/loadavg：只保留 1/5/15 分钟负载。"""
@@ -286,8 +340,9 @@ def get_ps_thread_parsed(pid_tid_pairs):
     return out if out else None
 
 
-def get_npu_smi_topo_parsed():
-    """npu-smi info -t topo：去掉 Legend 及以下部分。"""
+
+def get_npu_smi_topo_raw():
+    """npu-smi info -t topo：返回原始内容（只去除 Legend 后内容）"""
     stdout, _, ok = run_cmd(["npu-smi", "info", "-t", "topo"], timeout=10)
     raw = (stdout or "").strip()
     if not raw:
@@ -298,8 +353,7 @@ def get_npu_smi_topo_parsed():
             break
         lines.append(line.rstrip())
     text = "\n".join(lines).strip()
-    return {"npu_topo_raw": text} if text else None
-
+    return text or None
 
 def get_npu_smi_info_parsed():
     """npu-smi info：解析 NPU 与 PID 的对应关系。"""
@@ -395,7 +449,7 @@ def collect_all(pid_tid_pairs):
         "ps_thread": None,
         "numastat_raw": None,
         "npu_topo": None,
-        "npu_smi_info": None,
+        "npu_pid_numa_triple": None,
         "mpstat": None,
         "perf_llc": None,
         "errors": [],
@@ -410,6 +464,7 @@ def collect_all(pid_tid_pairs):
     # 采集任务：(result_key, collector_name, collector_fn)
     def _make_collectors():
         loadavg_text = Path("/proc/loadavg").read_text() if Path("/proc/loadavg").exists() else ""
+        # note: npu_topo_raw和lscpu都直接文本，到最后阶段再处理映射
         return [
             ("cpu_affinity", "taskset", lambda: get_taskset_parsed(pid_tid_pairs)),
             ("cpus_allowed", "cpus_allowed", lambda: get_task_cpus_allowed_parsed(pid_tid_pairs)),
@@ -418,11 +473,13 @@ def collect_all(pid_tid_pairs):
             ("task_current_cpu", "task_cpu", lambda: get_task_current_cpu_parsed(pid_tid_pairs)),
             ("ps_thread", "ps_thread", lambda: get_ps_thread_parsed(pid_tid_pairs)),
             ("numastat_raw", "numastat", lambda: get_numastat_raw(pid_tid_pairs)),
-            ("npu_topo", "npu_topo", get_npu_smi_topo_parsed),
+            ("npu_topo_raw", "npu_topo_raw", get_npu_smi_topo_raw),
             ("npu_smi_info", "npu_smi_info", get_npu_smi_info_parsed),
             ("mpstat", "mpstat", get_mpstat_parsed),
             ("perf_llc", "perf_llc", lambda: get_perf_llc_parsed(pid_tid_pairs)),
         ]
+
+    data_buffer = {}
 
     with ThreadPoolExecutor(max_workers=10) as ex:
         collectors = _make_collectors()
@@ -433,7 +490,37 @@ def collect_all(pid_tid_pairs):
             if err:
                 result["errors"].append(f"{name}: {err}")
             elif data is not None:
-                result[key_by_name[name]] = data
+                # 先存结果（用于三元组后处理）
+                data_buffer[key_by_name[name]] = data
+
+    # 后处理完成三元组映射
+    npu_topo_raw = data_buffer.get("npu_topo_raw")
+    lscpu = data_buffer.get("lscpu")
+    npu_pid_mapping = (data_buffer.get("npu_smi_info") or {}).get("npu_pid_mapping", [])
+    npu_numa_mapping = parse_npu_topo_numa_mapping(npu_topo_raw or "", lscpu or {})
+    # 组装 NPU-PID-NUMA 三元组
+    npu_pid_numa_triple = []
+    for npupid in npu_pid_mapping:
+        npu_id = npupid.get("npu_id")
+        pid = npupid.get("pid")
+        npu_aff = npu_numa_mapping.get(npu_id, {})
+        triple = {
+            "npu_id": npu_id,
+            "pid": pid,
+            "cpu_affinity": npu_aff.get("cpu_affinity", None),
+            "numa_nodes": npu_aff.get("numa_nodes", None),
+        }
+        npu_pid_numa_triple.append(triple)
+    # 供输出和markdown友好展示
+    if npu_pid_numa_triple:
+        result["npu_pid_numa_triple"] = npu_pid_numa_triple
+    if lscpu is not None:
+        result["lscpu"] = lscpu
+    if npu_topo_raw is not None:
+        result["npu_topo"] = {"npu_topo_raw": npu_topo_raw}
+    for k in data_buffer:
+        if k not in ["npu_topo_raw"]:
+            result[k] = data_buffer[k]
 
     # taskset 无结果时用 Cpus_allowed 回填 cpu_affinity
     if result.get("cpu_affinity") and result.get("cpus_allowed"):
@@ -515,13 +602,16 @@ def to_md(data):
             lines.append(raw)
             lines.append("```")
             lines.append("")
-    if "npu_smi_info" in data:
-        mapping = data["npu_smi_info"].get("npu_pid_mapping") or []
-        if mapping:
-            lines.append("### NPU 与 PID 对应关系 (npu-smi info)")
-            for m in mapping:
-                pid_str = str(m.get("pid")) if m.get("pid") is not None else "(无进程)"
-                lines.append(f"- NPU {m.get('npu_id')} → PID {pid_str}")
+    if "npu_pid_numa_triple" in data:
+        triples = data["npu_pid_numa_triple"]
+        if triples:
+            lines.append("### NPU-PID-NUMA 三元组 (结合 npu-smi info 与 topo NUMA 映射结果)\n")
+            for t in triples:
+                npu_id = t.get("npu_id")
+                pid = str(t.get("pid")) if t.get("pid") is not None else "(无进程)"
+                numa_str = ",".join(map(str, t.get("numa_nodes") or [])) if t.get("numa_nodes") else "-"
+                aff_str = ",".join(map(str, t.get("cpu_affinity") or [])) if t.get("cpu_affinity") else "-"
+                lines.append(f"- NPU {npu_id} → PID {pid} | NUMA {numa_str} | Affinity {aff_str}")
             lines.append("")
     if data.get("errors"):
         lines.append("### 采集失败")

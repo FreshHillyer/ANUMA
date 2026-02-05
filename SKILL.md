@@ -1,163 +1,149 @@
 ---
 name: inference-core-binding-optimization
-description: 用户提供关键 PID/TID 及作用后，进行潜在瓶颈分析、生成绑核策略并实施绑核。适用于绑核、推理优化、taskset、numactl、ANUMA。
+description: Use this skill to optimize inference workloads for latency and throughput by performing process/thread-level affinity and NUMA placement tuning on the host system. This skill is focused on optimizing host-side deployments of key inference processes/threads via CPU core binding and memory affinity, enhancing host-side performance.
 ---
 
-# 推理绑核优化（简化版）
+# Host-Side Optimization for Inference Workloads
 
-用户给出若干**关键 PID/TID 及各自关键作用**，Agent 依次完成：**收集必要的系统信息  → 潜在瓶颈分析 → 生成绑核策略 → 实施绑核**。
+This skill is dedicated to host-side deployment optimizations aimed at eliminating long-tail latency and latency jitter resulting from suboptimal topology distribution. For identified key processes and threads in inference workloads, the skill proceeds through: **System Information Collection → Bottleneck Analysis → Core Affinity Strategy Generation → Affinity Implementation**.
 
+## Scenario
+NPU hardware, vllm-ascend inference workloads, Linux systems
 ---
 
-## 何时使用
+## Workflow Summary
 
-- 用户提及绑核、推理优化、热点进程（线程）、taskset、numactl 或 ANUMA。
-- 用户已能提供关键进程/线程的 PID（或 TID）及角色说明，希望直接做瓶颈分析与绑核实施。
-
----
-
-## 工作流（四步）
-
-| 步骤 | 名称 | 主要输出 |
-|------|------|----------|
-| Step 1 | 输入关键 PID/TID 及作用 | 关键进程（线程）列表（含角色） |
-| Step 2 | 收集必要的系统信息 | 系统信息 |
-| Step 3 | 潜在瓶颈分析 | 瓶颈分析报告 |
-| Step 4 | 生成绑核策略 | 可执行绑核命令列表 |
-| Step 5 | 实施绑核 | 执行结果与验证报告 |
+| Step    | Name                          | Main Output                          |
+|---------|-------------------------------|--------------------------------------|
+| Phase 1 | Key Process/Thread Discovery  | List of key processes/threads (roles)|
+| Phase 2 | System Information Collection | System information                   |
+| Phase 3 | Bottleneck Analysis           | Bottleneck analysis report           |
+| Phase 4 | Core Affinity Strategy        | List of executable affinity commands |
+| Phase 5 | Affinity Implementation       | Execution & verification report      |
 
 ---
 
-### Step 1：输入关键 PID/TID 及作用
+### Phase 1: Key Process/Thread Discovery
 
-**输入**：由用户提供。
 
-**要求**：用户给出若干关键 **PID**（或需绑核的 **TID**），并简要说明各自**关键作用**（如：主推理进程、Worker、算子下发线程等）。
+If already have key PIDs/TIDs, **skip to Phase 2**.
 
-**动作**：将用户输入整理为「关键进程（线程）列表」，供后续步骤使用。
+1. Use **WebFetch** to consult vllm-ascend (`https://docs.vllm.ai/en/latest/design/arch_overview/#class-hierarchy`), vllm (`https://docs.vllm.ai/en/latest/`), and other relevant sources to identify all key processes/threads in the associated process groups and their respective roles.
+2. Identify currently active inference process groups.
+```sh
+npu-smi info
+```
+Locate parent process groups and enumerate all threads within those groups. **Always use `grep` to filter for critical threads** to prevent overly verbose output:
+```
+ps -T -p <pid> -o pid,tid,comm | grep xxx
+```
+3. Record the most important threads (top 20–30) in the following table:
 
-**输出模板**：
+| PID/TID | Name | Role | Key Function |
+|---------|------|------|--------------|
+| ...     | ...  | ...  | ...          |
+| ...     | ...  | ...  | ...          |
 
+---
+
+### Phase 2: System Information Collection
+
+**Input:** Key process/thread list from Phase 1 (at minimum, all target **tids** to collect).
+
+**Actions:**
+1. **Apply synthetic load to maintain service pressure:** Read the `load_command` from `config/load_command.yaml` and start the command **20 seconds before system information collection** (execute in background to ensure active workload persists during collection). Wait ~20 seconds before collecting.
+2. **Run the collection script:** Invoke `scripts/collect_system_info.py <tid> [tid ...] --md` to collect system information and summarize results in structured form.
+3. **Verify sufficiency of key data:** Ensure the output includes the following information:
+    - NPU topology
+    - CPU topology
+    - Current PID–NPU mapping
+    - CPU affinity status
+    - Process memory distribution
+    - Cache usage
+
+If sufficient, **avoid extra tooling**; if insufficient, **supplement with additional tools** to gather what is required.
+
+---
+
+### Phase 3: Bottleneck Analysis
+
+**Expert Guidelines:**
+- In multi-worker parallel computation, overall latency is governed by the slowest worker. For best results, worker processes should be deployed in a **physically symmetric** way to ensure comparable latency across all workers.
+- LLC cache misses increase memory access latency significantly. Threads responsible for operator dispatch are extremely latency-sensitive; ensure, where NUMA resources permit, that operator dispatch threads’ NUMA node does not host other cache-intensive threads, to reduce cache misses.
+- Operator dispatch threads are sensitive to NPU affinity—affinity to the relevant NPU node boosts dispatch speed.
+- For all communication-heavy links, physical proximity in topology improves performance.
+- Threads can be bound at CPU granularity to better leverage L1/L2 cache.
+- Neighboring NUMA nodes are physically closer; when preferred NUMA is heavily loaded, migrating nearby threads to adjacent NUMA nodes can help.
+- Worker process placement should be **physically symmetric** to the CPU topology for consistent worker latencies.
+
+**Actions:**
+Analyze potential bottlenecks for hot processes/threads, including (but not limited to):
+- Topology misalignment—for example, operator dispatch threads not on NUMA nodes affiliated with their NPU, leading to slowdowns.
+- L3 cache contention—e.g., operator dispatch thread shares NUMA with another cache-heavy thread, increasing cache misses and memory access latency.
+- Significant inter-process/thread communication between entities that are deployed with high physical/NUMA distance, causing increased latency.
+- Over-concentration of affinity on particular CPUs, leading to high resource occupancy and scheduling conflicts.
+- Excessive memory usage on a single NUMA node, causing frequent memory page-ins/outs and degraded memory performance.
+
+**Output:** Bottleneck analysis report:
 ```markdown
-## 关键进程（线程）列表
-| PID/TID | 名称/角色 | 关键作用 |
-|---------|-----------|----------|
-| ...     | ...       | ...      |
+## Bottleneck Summary
+(Topology affinity, cache, communication, CPU affinity distribution, network, memory, etc.)
+
+## Hot Process/Thread & Bottleneck Mapping
+| PID/TID | Name | Role | Key Function | Main Bottleneck/Evidence |
+|---------|------|------|--------------|--------------------------|
+| ...     | ...  | ...  | ...          | ...                      |
+| ...     | ...  | ...  | ...          | ...                      |
 ```
 
---- 
-
-### Step 2: 收集必要的系统信息
-
-**输入**：Step 1 的关键进程（线程）列表（至少包含要采集的 **tid**）。
-
-**动作**：
-1. **打流以维持业务压力**：读取 `config/load_command.yaml` 中的 `load_command`（如 `docker exec <容器> sh -c "xxx.sh"`），在**采集系统信息前约 20 秒**启动该命令（必须后台运行，使采集期间持续存在业务压力）。等待约 20 秒后再执行采集。
-2. **采集**：由 Agent **一次调用** `scripts/collect_system_info.py <tid> [tid ...]`（可选 `--md`），脚本在本地**并行执行**各项只读命令，在脚本内对输出做 **parse**，只保留有效结构化信息，输出**单一摘要**（JSON 或紧凑 Markdown）。**不额外调用工具、不解析冗长原始输出**。
-
-**输出**：输出脚本给出的系统的信息
-
-**必要信息确认**：确认包含如下信息：
-- NPU拓扑
-- CPU拓扑
-- 当前PID-NPU映射
-- CPU亲和状态
-- 进程内存分布
-- cache使用情况
-
 ---
 
-### Step 3: 潜在瓶颈分析
+### Phase 4: Core Affinity Strategy Generation
 
-**输入**：Step1的关键进程（线程）列表和Step 2 的系统信息。
+**Input:** Key process/thread list (Phase 1) + bottleneck analysis report (Phase 3).
 
-**动作**：
-**分析要点**（见 [bottleneck.md](bottleneck.md)。分析潜在瓶颈，按下方模板输出。
+**Actions:** Based on the bottleneck analysis, recommend CPU/core affinity (using `taskset`) for each target **PID or TID**, outputting an **executable list of commands** detailing sequence and any special notes.
 
-**输出**：潜在瓶颈分析报告（markdown），供 Step 4 生成绑核策略使用。
+**Output:** Executable affinity script. Save the final script as `bindcore.sh` in the `scripts` directory, to be used for Phase 4 implementation. Refer to `reference/bindcore.sh` as an example.
 
-**瓶颈分析报告模板**：
-
-```markdown
-# 潜在瓶颈分析报告
-
-## 瓶颈摘要
-（拓扑亲和、Cache、通信、绑核分布、内存等）
-
-## 热点进程（线程）与瓶颈对应
-| PID | 进程（线程）名/角色 | 主要瓶颈/依据 |
-|-----|---------------------|----------------|
-| ... | ...                 | ...            |
-```
-
----
-
-### Step 4：生成绑核策略
-
-**输入**：Step 1 的关键进程（线程）列表 + Step 3 的潜在瓶颈分析报告。
-
-**动作**：根据瓶颈分析，为每个关键 **PID（或 TID）** 给出 CPU 亲和（taskset）建议，输出**可执行命令列表**及执行顺序、注意事项。
-
-**经验归纳**
-- 算子下发线程 **和NPU亲和** 
-- 算子下发线程 隔离**NUMA cache**，优先保障充足资源
-- Worker进程的分布和CPU拓扑 **物理对称**，保持各个Worker时延类似
-- 相邻NUMA之间的物理距离更近，在NPU亲和NUMA的压力较大时候，可以将亲近的线程迁移到相邻NUMA
-
-**输出**：可执行的绑核脚本，将最终脚本以`bindcore.sh`存在`scripts`目录下，供 Step 4 实施。参考`reference/bindcore.sh`
-
-**绑核策略输出模板**：
+**Affinity Strategy Output Template:**
 
 ```markdown
-# 绑核策略
-| 进程（线程）/PID | 建议命令 |
-|------------------|----------|
-| ...              | taskset -cp <cpu_list> <pid> |
-| ...              | migratepages <pid> <from-nodes> <to-nodes> |
+# Core Affinity Strategy
+| Process/Thread (PID) | Recommended Command                 |
+|----------------------|-------------------------------------|
+| ...                  | taskset -cp <cpu_list> <pid>        |
+| ...                  | migratepages <pid> <from-nodes> <to-nodes> |
 
-## 将最终脚本以`bindcore.sh`存在`scripts`目录下
+## Save the final script as `bindcore.sh` in the `scripts` directory
 ...
 ```
 
 ---
 
-### Step 5：实施绑核
+### Phase 5: Affinity Implementation
 
-**输入**：Step 3 生成的绑核命令列表及执行顺序，询问用户是否执行绑核。
+**Input:** Generated affinity command list and order from Phase 4; confirm with user whether to proceed.
 
-**动作**：
-1. 按`bindcore.sh`运行绑核命令（对已运行进程/线程使用 taskset 或 numactl）。
-2. **验证**：对已设置绑核的进程/线程执行 `taskset -p <pid>` 或查看 `/proc/<pid>/status` 中的 `Cpus_allowed`/`Mems_allowed`，确认与策略一致。
-3. 某条失败时：记录失败命令与错误信息，继续其余命令；在最终报告中汇总失败项。
+**Actions:**
+1. Execute affinity commands from `bindcore.sh`. For running processes/threads, use `taskset` or `numactl` as appropriate.
+2. **Verification:** For each modified process/thread, verify with `taskset -p <pid>` or check `/proc/<pid>/status` fields `Cpus_allowed`/`Mems_allowed` to confirm conformance to strategy.
+3. On failure of any command: log the failed command and error message, proceed with the remaining commands, and summarize all failures in the final report.
 
-**输出**：执行结果与验证报告（可合并到「优化结果报告」）。
+**Output:** Execution and validation report (can be merged into the “Optimization Result Report”).
 
-**优化结果报告模板**：
+**Optimization Result Report Template:**
 
 ```markdown
-# 推理绑核优化结果报告
+# Inference Core Affinity Optimization Result Report
 
-## 关键进程（线程）与绑核前状态
-- 列表：（同 Step 1）
-- CPU/NUMA 摘要：（来自 Step 2 采集）
+## Key Processes/Threads & Pre-Affinity Status
+- List: (as per Phase 1)
+- CPU/NUMA Summary: (from Phase 2 collection)
 
-## 已执行绑核策略
-- 命令列表及执行结果（成功/失败）
+## Executed Affinity Strategy
+- Command list with execution result (success/failure)
 
-## 绑核后验证
-| 进程（线程）/PID | 预期 CPU/NUMA | 实际（taskset/proc） | 是否一致 |
-|------------------|---------------|----------------------|----------|
-| ...              | ...           | ...                  | 是/否    |
-
-## 失败项（若有）
-- 命令、错误信息
-
-## 性能对比（可选）
-- 绑核前后指标（由用户或监控提供）
+## Performance Comparison (Optional)
+- Pre- and post-affinity metrics (supplied by user or monitoring system)
 ```
-
----
-
-## 术语与一致性
-
-统一使用：**关键进程（线程）**、**潜在瓶颈分析**、**绑核策略**、**实施/验证**。步骤按 1→2→3→4 顺序执行，不跳步。

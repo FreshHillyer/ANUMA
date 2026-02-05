@@ -23,11 +23,15 @@ description: 当用户想要对推理业务进行时延/吞吐量优化时，应
 
 ### Phase 1：关键进程/线程定位
 
-1. 确认当前的推理进程组，定位相关父进程组，以及进程组下所有的线程。
+1. 使用 **WebFetch** 去加载搜索vllm-ascend(`https://docs.vllm.ai/en/latest/design/arch_overview/#class-hierarchy`)，vllm(`https://docs.vllm.ai/en/latest/`)以及其他的相关资料，定位相关进程组中所有关键进程/线程，并结合其关键作用。
+2. 确认当前的推理进程组.
 ```sh
 npu-smi info
 ```
-2. 使用 **WebFetch** 去加载搜索vllm-ascend(`https://docs.vllm.ai/en/latest/design/arch_overview/#class-hierarchy`)，vllm(`https://docs.vllm.ai/en/latest/`)以及其他的相关资料，定位相关进程组中所有关键进程/线程，并结合其关键作用。
+定位相关父进程组，以及进程组下所有的线程。**注意一定要使用grep来抓取关键线程，否则会出现过长情况**
+```
+ps -T -p <pid> -o pid,tid,comm |grep xxx
+```
 3. 输出模板见下面表格，取最重要的线程（top 20～30）的线程。
 
 | PID/TID | 名称 | 角色 | 关键作用 |

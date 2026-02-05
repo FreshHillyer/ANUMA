@@ -26,7 +26,7 @@ NPU hardware, vllm-ascend inference workloads, Linux systems
 ### Phase 1: Key Process/Thread Discovery
 
 
-If already have key PIDs/TIDs, skip to Phase 2. If not, identify the inference process group and key PIDs/TIDs.
+If already have key PIDs/TIDs, **skip to Phase 2**.
 
 1. Use **WebFetch** to consult vllm-ascend (`https://docs.vllm.ai/en/latest/design/arch_overview/#class-hierarchy`), vllm (`https://docs.vllm.ai/en/latest/`), and other relevant sources to identify all key processes/threads in the associated process groups and their respective roles.
 2. Identify currently active inference process groups.

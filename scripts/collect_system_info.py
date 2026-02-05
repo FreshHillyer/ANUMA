@@ -588,14 +588,14 @@ def to_md(data):
                 parts.append(f"time_elapsed_s={plc['time_elapsed_seconds']}")
             lines.append(f"- **{key}**: " + ", ".join(parts))
         lines.append("")
-    if "npu_topo" in data:
-        raw = data["npu_topo"].get("npu_topo_raw") or ""
-        if raw:
-            lines.append("### npu-smi info -t topo")
-            lines.append("```")
-            lines.append(raw)
-            lines.append("```")
-            lines.append("")
+    # if "npu_topo" in data:
+    #     raw = data["npu_topo"].get("npu_topo_raw") or ""
+    #     if raw:
+    #         lines.append("### npu-smi info -t topo")
+    #         lines.append("```")
+    #         lines.append(raw)
+    #         lines.append("```")
+    #         lines.append("")
     # NPU-PID-NUMA 三元组：npu-smi info（NPU↔PID）+ topo（NPU↔CPU）+ lscpu（NUMA↔CPU）→ NPU-PID-NUMA
     if "npu_pid_numa_triple" in data:
         triples = data["npu_pid_numa_triple"]

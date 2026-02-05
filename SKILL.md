@@ -63,11 +63,14 @@ ps -T -p <pid> -o pid,tid,comm |grep xxx
 ### Phase 3: 潜在瓶颈分析
 
 **专家经验**：
-- 多 Worker 并行计算中，整体时延取决于最慢的 Worker。
--  LLC cache miss 造成的访存时延影响大，算子下发线程对延迟极度敏感。尽量保持算子下发线程所在的NUMA不要有其他的高cache使用线程，降低cache miss次数。
+- 多 Worker 并行计算中，整体时延取决于最慢的 Worker。因此Worker进程的分布最好 **物理对称**，保持各个Worker时延类似，
+-  LLC cache miss 造成的访存时延影响大，算子下发线程对延迟极度敏感。在NUMA资源充足的时候，保持算子下发线程所在的NUMA不要有其他的高cache使用线程，降低cache miss次数。
 - 算子下发线程对 NPU 亲和关系敏感，亲和部署会提升下发速度。
 - 所有通信相关的连接，物理拓扑越接近，效率越快。
 - 线程可以按照cpu粒度绑定，这样可以更好利用 L1/L2 cache。
+- 相邻NUMA之间的物理距离更近，在NPU亲和NUMA的压力较大时候，可以将亲近的线程迁移到相邻NUMA
+- Worker进程的分布和CPU拓扑 **物理对称**，保持各个Worker时延类似，
+
 
 **动作**：
 分析业务热点进程/线程的潜在瓶颈，包括但不限于：
@@ -96,12 +99,6 @@ ps -T -p <pid> -o pid,tid,comm |grep xxx
 **输入**：Phase 1 的关键进程（线程）列表 + Phase 3 的潜在瓶颈分析报告。
 
 **动作**：根据瓶颈分析，为每个关键 **PID（或 TID）** 给出 CPU 亲和（taskset）建议，输出**可执行命令列表**及执行顺序、注意事项。
-
-**经验归纳**
-- 算子下发线程 **和NPU亲和** 
-- 算子下发线程 隔离**NUMA cache**，优先保障充足资源
-- Worker进程的分布和CPU拓扑 **物理对称**，保持各个Worker时延类似
-- 相邻NUMA之间的物理距离更近，在NPU亲和NUMA的压力较大时候，可以将亲近的线程迁移到相邻NUMA
 
 **输出**：可执行的绑核脚本，将最终脚本以`bindcore.sh`存在`scripts`目录下，供 Phase 4 实施。参考`reference/bindcore.sh`
 

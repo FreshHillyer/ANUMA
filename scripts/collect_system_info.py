@@ -11,6 +11,12 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from typing import Optional
+
+
+# ---------------------------------------------------------------------------
+# 工具函数
+# ---------------------------------------------------------------------------
 
 
 def run_cmd(cmd, timeout=10):
@@ -23,8 +29,6 @@ def run_cmd(cmd, timeout=10):
     except Exception as e:
         return "", str(e), False
 
-
-# ---------- 采集 + 解析：只保留有效信息 ----------
 
 def _target_key(pid: int, tid: int) -> str:
     return f"{pid}-{tid}"
@@ -44,6 +48,27 @@ def _pid_from_tid(tid: int):
         return None
 
 
+def _is_num(s):
+    try:
+        float(s)
+        return True
+    except ValueError:
+        return False
+
+
+def _read_proc_field(path: Path, field: str) -> Optional[str]:
+    """从 /proc 文件读取指定字段值（格式 'Field: value'）。"""
+    if not path.exists():
+        return None
+    try:
+        for line in path.read_text().splitlines():
+            if line.startswith(field + ":"):
+                return line.split(":", 1)[-1].strip()
+        return None
+    except Exception:
+        return None
+
+
 def parse_tids(args):
     """
     解析命令行参数为 (pid, tid) 列表。
@@ -52,10 +77,9 @@ def parse_tids(args):
     pairs = []
     for a in args:
         s = str(a).strip()
-        if not s:
-            continue
-        if not re.fullmatch(r"\d+", s):
-            print(f"忽略非 tid 参数: {a}", file=sys.stderr)
+        if not s or not re.fullmatch(r"\d+", s):
+            if s:
+                print(f"忽略非 tid 参数: {a}", file=sys.stderr)
             continue
         tid = int(s)
         pid = _pid_from_tid(tid)
@@ -63,55 +87,13 @@ def parse_tids(args):
             print(f"忽略无效或已退出的 tid: {tid}", file=sys.stderr)
             continue
         pairs.append((pid, tid))
-    # 去重但保持顺序
     seen = set()
-    uniq = []
-    for pid, tid in pairs:
-        k = (pid, tid)
-        if k not in seen:
-            seen.add(k)
-            uniq.append(k)
-    return uniq
+    return [p for p in pairs if p not in seen and not seen.add(p)]
 
 
-def get_taskset_parsed(pid_tid_pairs):
-    """每个 pid-tid 的 CPU 亲和 mask（已解析为有效字段）。支持多种 taskset 输出格式。"""
-    out = {}
-    for pid, tid in pid_tid_pairs:
-        stdout, _, ok = run_cmd(["taskset", "-p", str(tid)], timeout=5)
-        mask = None
-        if ok and stdout:
-            # 常见格式: "current affinity mask: ff" 或 "pid 866's current affinity mask: ff"
-            if ":" in stdout:
-                part = stdout.split(":", 1)[-1].strip()
-                if part and re.match(r"^[0-9a-fA-F,\s]+$", part):
-                    mask = part
-            if not mask:
-                m = re.search(r"[\s:]([0-9a-fA-F][0-9a-fA-F,\s]*)$", stdout)
-                if m and re.match(r"^[0-9a-fA-F,\s]+$", m.group(1).strip()):
-                    mask = m.group(1).strip()
-        out[_target_key(pid, tid)] = mask
-    return out
-
-
-def get_task_cpus_allowed_parsed(pid_tid_pairs):
-    """从 /proc/<pid>/task/<tid>/status 读 Cpus_allowed（十六进制 mask）。"""
-    out = {}
-    for pid, tid in pid_tid_pairs:
-        p = Path(f"/proc/{pid}/task/{tid}/status")
-        if not p.exists():
-            out[_target_key(pid, tid)] = None
-            continue
-        try:
-            for line in p.read_text().splitlines():
-                if line.startswith("Cpus_allowed:"):
-                    out[_target_key(pid, tid)] = line.split(":", 1)[-1].strip()
-                    break
-            else:
-                out[_target_key(pid, tid)] = None
-        except Exception:
-            out[_target_key(pid, tid)] = None
-    return out
+# ---------------------------------------------------------------------------
+# 解析器：纯函数，输入文本输出结构化数据
+# ---------------------------------------------------------------------------
 
 
 def parse_loadavg(text):
@@ -119,22 +101,16 @@ def parse_loadavg(text):
     if not text:
         return None
     parts = text.split()
-    if len(parts) >= 3:
-        try:
-            return {
-                "load_1m": float(parts[0]),
-                "load_5m": float(parts[1]),
-                "load_15m": float(parts[2]),
-            }
-        except ValueError:
-            pass
-    return None
+    if len(parts) < 3:
+        return None
+    try:
+        return {"load_1m": float(parts[0]), "load_5m": float(parts[1]), "load_15m": float(parts[2])}
+    except ValueError:
+        return None
 
 
 def parse_lscpu(text):
-    """
-    解析 lscpu 输出：保留 CPU 数、NUMA 节点数、每核线程、每 socket 核数，以及各 NUMA 节点的 CPU 对应关系。
-    """
+    """解析 lscpu 输出：保留 CPU 数、NUMA 节点数、每核线程、每 socket 核数及 NUMA-CPU 映射。"""
     if not text:
         return None
     out = {}
@@ -164,18 +140,13 @@ def parse_lscpu(text):
                 out["cores_per_socket"] = int(val)
             except ValueError:
                 pass
-        # 提取 NUMA 节点与 CPU 对应关系，如 "NUMA node0 CPU(s):     0-23"
         elif key.startswith("NUMA node") and "CPU(s)" in key:
-            import re
             m = re.match(r"NUMA node(\d+)\s+CPU\(s\)", key)
             if m:
-                node_id = int(m.group(1))
-                # 直接保存原始字符串格式，比如"0-23"
-                numa_cpu_map[node_id] = val
+                numa_cpu_map[int(m.group(1))] = val
     if numa_cpu_map:
         out["numa_cpu_map"] = numa_cpu_map
     return out if out else None
-
 
 
 def parse_numastat(text, pids):
@@ -183,72 +154,85 @@ def parse_numastat(text, pids):
     if not text or not pids:
         return None
     pid_set = {str(p) for p in pids}
-    out = {}
-    lines = text.strip().split("\n")
-    # 典型格式：表头行含 "Node 0" "Node 1"；数据行首列为 PID 或进程名
     header = None
-    for i, line in enumerate(lines):
+    for line in text.strip().split("\n"):
         if "Node" in line and re.search(r"Node\s+\d+", line):
             header = re.findall(r"Node\s*(\d+)", line)
             break
     if not header:
         return None
-    # 找每个 pid 对应的行（numastat 有时输出 PID 有时进程名）
-    for line in lines:
+    out = {}
+    for line in text.strip().split("\n"):
         parts = line.split()
-        if not parts:
+        if not parts or parts[0] not in pid_set:
             continue
-        first = parts[0]
-        if first in pid_set or (first.isdigit() and first in pid_set):
+        try:
+            nums = [float(x) for x in parts[1 : 1 + len(header)] if _is_num(x)]
+            if len(nums) == len(header):
+                node_mb = {f"node_{h}_mb": n for h, n in zip(header, nums)}
+                node_mb["total_mb"] = round(sum(nums), 2)
+                out[parts[0]] = node_mb
+        except (ValueError, IndexError):
+            pass
+    return out if out else None
+
+
+def _parse_perf_llc_text(text):
+    """从 perf stat 的 stdout+stderr 解析 LLC-load / LLC-load-misses 等。"""
+    out = {}
+    for m in re.finditer(r"\s*(\d[\d,]*)\s+(LLC-load-misses|LLC-load)(?:\s|#|$)", text):
+        try:
+            out[m.group(2)] = int(m.group(1).replace(",", ""))
+        except ValueError:
+            pass
+    for pattern, key in [
+        (r"#\s*([\d.]+)\s*%\s*of\s*all\s*LL-cache\s*accesses", "llc_miss_rate_pct"),
+        (r"([\d.]+)\s*seconds\s*time\s*elapsed", "time_elapsed_seconds"),
+    ]:
+        match = re.search(pattern, text, re.I)
+        if match:
             try:
-                # 数字列对应各 Node MB
-                nums = [float(x) for x in parts[1 : 1 + len(header)] if _is_num(x)]
-                if len(nums) == len(header):
-                    node_mb = {f"node_{h}_mb": n for h, n in zip(header, nums)}
-                    node_mb["total_mb"] = round(sum(nums), 2)
-                    out[first] = node_mb
-            except (ValueError, IndexError):
+                out[key] = float(match.group(1))
+            except ValueError:
                 pass
     return out if out else None
 
 
-def _is_num(s):
-    try:
-        float(s)
-        return True
-    except ValueError:
-        return False
+# ---------------------------------------------------------------------------
+# 采集器：执行命令并解析，按 pid-tid 或 pid 返回结构化结果
+# ---------------------------------------------------------------------------
 
 
-def get_numastat_parsed(pids):
-    """numastat 采集并解析为 per-pid 的 node_mb / total_mb。"""
-    if not pids:
-        return None
-    stdout, _, ok = run_cmd(["numastat", "-p"] + [str(p) for p in pids], timeout=10)
-    if not ok or not stdout:
-        return None
-    return parse_numastat(stdout, pids)
+def get_taskset_parsed(pid_tid_pairs):
+    """每个 pid-tid 的 CPU 亲和 mask，支持多种 taskset 输出格式。"""
+    out = {}
+    for pid, tid in pid_tid_pairs:
+        stdout, _, ok = run_cmd(["taskset", "-p", str(tid)], timeout=5)
+        mask = None
+        if ok and stdout:
+            if ":" in stdout:
+                part = stdout.split(":", 1)[-1].strip()
+                if part and re.match(r"^[0-9a-fA-F,\s]+$", part):
+                    mask = part
+            if not mask:
+                m = re.search(r"[\s:]([0-9a-fA-F][0-9a-fA-F,\s]*)$", stdout)
+                if m and re.match(r"^[0-9a-fA-F,\s]+$", m.group(1).strip()):
+                    mask = m.group(1).strip()
+        out[_target_key(pid, tid)] = mask
+    return out
 
 
-def get_numastat_raw(pid_tid_pairs):
-    """
-    仅按 PID 用 numastat -p <pid> 查询进程内存分布，直接返回 numastat 原始输出（不做解析）。
-    """
-    if not pid_tid_pairs:
-        return None
-    pids = sorted({pid for pid, _ in pid_tid_pairs})
-    stdout, _, ok = run_cmd(["numastat", "-p"] + [str(p) for p in pids], timeout=10)
-    if not ok or not stdout:
-        return None
-    return stdout.strip()
-
+def get_task_cpus_allowed_parsed(pid_tid_pairs):
+    """从 /proc/<pid>/task/<tid>/status 读 Cpus_allowed（十六进制 mask）。"""
+    out = {}
+    for pid, tid in pid_tid_pairs:
+        val = _read_proc_field(Path(f"/proc/{pid}/task/{tid}/status"), "Cpus_allowed")
+        out[_target_key(pid, tid)] = val
+    return out
 
 
 def get_task_current_cpu_parsed(pid_tid_pairs):
-    """
-    从 /proc/<pid>/task/<tid>/stat 第 39 字段得到当前 CPU（精确到 CPU id）。
-    仅关注指定的 pid-tid 对，不做 NUMA 映射。
-    """
+    """从 /proc/<pid>/task/<tid>/stat 第 39 字段得到当前 CPU。"""
     out = {}
     for pid, tid in pid_tid_pairs:
         stat = Path(f"/proc/{pid}/task/{tid}/stat")
@@ -257,94 +241,57 @@ def get_task_current_cpu_parsed(pid_tid_pairs):
             continue
         try:
             parts = stat.read_text().split()
-            if len(parts) >= 39:
-                cpu = int(parts[38])
-                out[_target_key(pid, tid)] = {"current_cpu": cpu}
-            else:
-                out[_target_key(pid, tid)] = None
+            out[_target_key(pid, tid)] = {"current_cpu": int(parts[38])} if len(parts) >= 39 else None
         except Exception:
             out[_target_key(pid, tid)] = None
     return out
 
 
-
-def get_ps_parsed(pids):
-    """ps 采集指定 PID 的 %cpu、%mem、RSS(MB)，只保留有效数字。"""
-    if not pids:
+def get_numastat_raw(pid_tid_pairs):
+    """numastat -p <pid> 原始输出（按 PID 查询）。"""
+    if not pid_tid_pairs:
         return None
-    # ps -o pid,pcpu,pmem,rss -p pid1,pid2 无表头时数字
-    stdout, _, ok = run_cmd(
-        ["ps", "-o", "pid,pcpu,pmem,rss", "-p", ",".join(str(p) for p in pids)],
-        timeout=5,
-    )
-    if not ok or not stdout:
-        return None
-    out = {}
-    for line in stdout.strip().split("\n")[1:]:  # 跳过表头
-        parts = line.split()
-        if len(parts) >= 4:
-            try:
-                pid, pcpu, pmem, rss = parts[0], parts[1], parts[2], parts[3]
-                rss_mb = int(rss) / 1024 if rss.isdigit() else None
-                out[pid] = {
-                    "pcpu": float(pcpu) if _is_num(pcpu) else None,
-                    "pmem": float(pmem) if _is_num(pmem) else None,
-                    "rss_mb": round(rss_mb, 2) if rss_mb is not None else None,
-                }
-            except (ValueError, IndexError):
-                pass
-    return out if out else None
+    pids = sorted({pid for pid, _ in pid_tid_pairs})
+    stdout, _, ok = run_cmd(["numastat", "-p"] + [str(p) for p in pids], timeout=10)
+    return stdout.strip() if ok and stdout else None
 
 
 def get_ps_thread_parsed(pid_tid_pairs):
-    """
-    线程粒度 ps：优先从 ps -L -p <pid> 里拿指定 tid 的 %cpu/psr。
-    说明：不同系统/ps 版本字段不完全一致，尽量做到“能拿到则填，拿不到不报错”。 
-    """
+    """线程粒度 ps：从 ps -L -p <pid> 获取指定 tid 的 %cpu/psr。"""
     if not pid_tid_pairs:
         return None
-
     pids = sorted({pid for pid, _ in pid_tid_pairs})
     wanted = {(pid, tid) for pid, tid in pid_tid_pairs}
-
-    # 尽量包含：pid tid pcpu psr（psr=当前运行 CPU，可能用于和 /proc stat 的 cpu 交叉验证）
     stdout, _, ok = run_cmd(
         ["ps", "-L", "-p", ",".join(str(p) for p in pids), "-o", "pid=,tid=,pcpu=,psr="],
         timeout=5,
     )
     if not ok or not stdout:
         return None
-
     out = {}
     for line in stdout.strip().splitlines():
         parts = line.split()
         if len(parts) < 4:
             continue
         try:
-            pid = int(parts[0])
-            tid = int(parts[1])
-        except Exception:
+            pid, tid = int(parts[0]), int(parts[1])
+        except (ValueError, IndexError):
             continue
         if (pid, tid) not in wanted:
             continue
-        pcpu_s = parts[2]
-        psr_s = parts[3]
         out[_target_key(pid, tid)] = {
-            "pcpu": float(pcpu_s) if _is_num(pcpu_s) else None,
-            "psr": int(psr_s) if psr_s.isdigit() else None,
+            "pcpu": float(parts[2]) if _is_num(parts[2]) else None,
+            "psr": int(parts[3]) if parts[3].isdigit() else None,
         }
     return out if out else None
 
 
 def get_npu_smi_topo_parsed():
-    """
-    npu-smi info -t topo：直接展示原始输出，去掉 Legend 及以下部分。
-    """
+    """npu-smi info -t topo：去掉 Legend 及以下部分。"""
     stdout, _, ok = run_cmd(["npu-smi", "info", "-t", "topo"], timeout=10)
     raw = (stdout or "").strip()
     if not raw:
         return None
-
     lines = []
     for line in raw.splitlines():
         if line.strip().lower().startswith("legend"):
@@ -355,18 +302,11 @@ def get_npu_smi_topo_parsed():
 
 
 def get_npu_smi_info_parsed():
-    """
-    npu-smi info：只解析 NPU 与 PID 的对应关系。
-    格式示例（表格带 | 边框）:
-      | NPU     Chip  | Process id    | Process name   | ...
-      | 0       0     | 193855        | python3       | ...
-      | No running processes found in NPU 6  | -> 该 NPU 无 pid
-    """
+    """npu-smi info：解析 NPU 与 PID 的对应关系。"""
     stdout, _, ok = run_cmd(["npu-smi", "info"], timeout=10)
     text = (stdout or "").strip()
     if not text:
         return None
-
     mapping = []
     in_process_table = False
     for line in text.splitlines():
@@ -374,83 +314,50 @@ def get_npu_smi_info_parsed():
         if "Process id" in line_strip and "NPU" in line_strip:
             in_process_table = True
             continue
-        if in_process_table:
-            if "No running processes" in line_strip and "NPU" in line_strip:
-                m = re.search(r"NPU\s*(\d+)", line_strip, re.I)
-                if m:
-                    mapping.append({"npu_id": int(m.group(1)), "pid": None})
-            elif "|" in line_strip:
-                cells = [c.strip() for c in line_strip.split("|") if c.strip()]
-                if len(cells) >= 3:
-                    try:
-                        npu_id = int(cells[0].split()[0])
-                        pid = int(cells[1].split()[0])
-                        mapping.append({"npu_id": npu_id, "pid": pid})
-                    except (ValueError, IndexError):
-                        pass
-            elif line_strip.startswith("+") and "NPU" not in line_strip:
-                pass
-            elif not line_strip or (line_strip.startswith("|") and "NPU" in line_strip and "Process" in line_strip):
-                pass
-            else:
-                if line_strip.startswith("+") and in_process_table:
-                    break
-
+        if not in_process_table:
+            continue
+        if "No running processes" in line_strip and "NPU" in line_strip:
+            m = re.search(r"NPU\s*(\d+)", line_strip, re.I)
+            if m:
+                mapping.append({"npu_id": int(m.group(1)), "pid": None})
+        elif "|" in line_strip:
+            cells = [c.strip() for c in line_strip.split("|") if c.strip()]
+            if len(cells) >= 3:
+                try:
+                    npu_id = int(cells[0].split()[0])
+                    pid = int(cells[1].split()[0])
+                    mapping.append({"npu_id": npu_id, "pid": pid})
+                except (ValueError, IndexError):
+                    pass
+        elif line_strip.startswith("+") and "NPU" not in line_strip:
+            break
     return {"npu_pid_mapping": mapping} if mapping else None
 
 
 def get_mpstat_parsed():
-    """mpstat -P ALL 1 1：解析 Average 行的 %idle，只保留摘要。"""
+    """mpstat -P ALL 1 1：解析 Average 行的 %idle。"""
     stdout, _, ok = run_cmd(["mpstat", "-P", "ALL", "1", "1"], timeout=8)
     if not ok or not stdout:
         return None
-    # 找 "Average:" 行，最后一列通常为 %idle
     for line in stdout.split("\n"):
         if line.strip().startswith("Average:"):
             parts = line.split()
             if len(parts) >= 2:
                 try:
-                    idle = float(parts[-1].replace(",", "."))
-                    return {"avg_idle_pct": round(idle, 2)}
+                    return {"avg_idle_pct": round(float(parts[-1].replace(",", ".")), 2)}
                 except ValueError:
                     pass
             break
     return None
 
 
-def _parse_perf_llc_text(text):
-    """从单次 perf stat 的 stdout+stderr 文本解析 LLC-load / LLC-load-misses 等，返回单条记录 dict。"""
-    out = {}
-    for m in re.finditer(r"\s*(\d[\d,]*)\s+(LLC-load-misses|LLC-load)(?:\s|#|$)", text):
-        num_str = m.group(1).replace(",", "")
-        try:
-            out[m.group(2)] = int(num_str)
-        except ValueError:
-            pass
-    pct_m = re.search(r"#\s*([\d.]+)\s*%\s*of\s*all\s*LL-cache\s*accesses", text, re.I)
-    if pct_m:
-        try:
-            out["llc_miss_rate_pct"] = float(pct_m.group(1))
-        except ValueError:
-            pass
-    elapsed_m = re.search(r"([\d.]+)\s*seconds\s*time\s*elapsed", text, re.I)
-    if elapsed_m:
-        try:
-            out["time_elapsed_seconds"] = float(elapsed_m.group(1))
-        except ValueError:
-            pass
-    return out if out else None
-
-
 def get_perf_llc_parsed(pid_tid_pairs):
-    """
-    按 tid 分别采集：perf stat -e LLC-load,LLC-load-misses -t <tid> sleep 2。
-    返回 dict[key] = {LLC-load, LLC-load-misses, llc_miss_rate_pct?, time_elapsed_seconds?}，key 为 pid-tid。
-    """
+    """按 tid 分别采集 perf stat -e LLC-load,LLC-load-misses -t <tid> sleep 2。"""
     if not pid_tid_pairs:
         return None
     out = {}
-    def one_tid(pid, tid):
+
+    def _one_tid(pid, tid):
         stdout, stderr, ok = run_cmd(
             ["perf", "stat", "-e", "LLC-load,LLC-load-misses", "-t", str(tid), "sleep", "2"],
             timeout=15,
@@ -458,8 +365,9 @@ def get_perf_llc_parsed(pid_tid_pairs):
         text = (stdout or "") + "\n" + (stderr or "")
         rec = _parse_perf_llc_text(text) if ok else None
         return _target_key(pid, tid), rec
+
     with ThreadPoolExecutor(max_workers=min(8, len(pid_tid_pairs))) as ex:
-        futures = [ex.submit(one_tid, pid, tid) for pid, tid in pid_tid_pairs]
+        futures = [ex.submit(_one_tid, pid, tid) for pid, tid in pid_tid_pairs]
         for fut in as_completed(futures):
             key, rec = fut.result()
             if rec:
@@ -467,85 +375,81 @@ def get_perf_llc_parsed(pid_tid_pairs):
     return out if out else None
 
 
+# ---------------------------------------------------------------------------
+# 主采集流程
+# ---------------------------------------------------------------------------
+
+
 def collect_all(pid_tid_pairs):
     """并行采集，全部在脚本内 parse，只保留有效结构化信息。"""
     pid_tid_pairs = [(int(pid), int(tid)) for pid, tid in pid_tid_pairs]
     pids = sorted({pid for pid, _ in pid_tid_pairs})
+
     result = {
         "pid_tid_pairs": [{"pid": pid, "tid": tid} for pid, tid in pid_tid_pairs],
-        "cpu_affinity": None,        # taskset mask per pid-tid
-        "cpus_allowed": None,        # /proc task status mask per pid-tid
-        "loadavg": None,            # {load_1m, load_5m, load_15m}
-        "lscpu": None,              # {cpus, numa_nodes, ...}
-        "task_current_cpu": None,   # per pid-tid current_cpu
-        "ps_thread": None,          # per pid-tid pcpu/psr
-        "numastat_raw": None,      # numastat -p <pid> 原始输出（仅按 pid 查）
-        "npu_topo": None,            # npu-smi info -t topo 原始输出（去掉 Legend 及以下）
-        "npu_smi_info": None,        # npu-smi info 原始输出 + NPU-PID 对应关系
-        "mpstat": None,             # avg_idle 或 idle_pct_per_cpu_sample
-        "perf_llc": None,            # 按 pid-tid：LLC-load, LLC-load-misses, llc_miss_rate_pct, time_elapsed_seconds
+        "cpu_affinity": None,
+        "cpus_allowed": None,
+        "loadavg": None,
+        "lscpu": None,
+        "task_current_cpu": None,
+        "ps_thread": None,
+        "numastat_raw": None,
+        "npu_topo": None,
+        "npu_smi_info": None,
+        "mpstat": None,
+        "perf_llc": None,
         "errors": [],
     }
 
-    def run_one(name, fn):
+    def _run_one(name, fn):
         try:
             return name, fn(), None
         except Exception as e:
             return name, None, str(e)
 
-    with ThreadPoolExecutor(max_workers=10) as ex:
-        futures = [
-            ex.submit(run_one, "taskset", lambda: get_taskset_parsed(pid_tid_pairs)),
-            ex.submit(run_one, "cpus_allowed", lambda: get_task_cpus_allowed_parsed(pid_tid_pairs)),
-            ex.submit(run_one, "loadavg", lambda: parse_loadavg(Path("/proc/loadavg").read_text() if Path("/proc/loadavg").exists() else "")),
-            ex.submit(run_one, "lscpu", lambda: parse_lscpu(run_cmd(["lscpu"], timeout=5)[0])),
-            ex.submit(run_one, "task_cpu", lambda: get_task_current_cpu_parsed(pid_tid_pairs)),
-            ex.submit(run_one, "ps_thread", lambda: get_ps_thread_parsed(pid_tid_pairs)),
-            ex.submit(run_one, "numastat", lambda: get_numastat_raw(pid_tid_pairs)),
-            ex.submit(run_one, "npu_topo", get_npu_smi_topo_parsed),
-            ex.submit(run_one, "npu_smi_info", get_npu_smi_info_parsed),
-            ex.submit(run_one, "mpstat", get_mpstat_parsed),
-            ex.submit(run_one, "perf_llc", lambda: get_perf_llc_parsed(pid_tid_pairs)),
+    # 采集任务：(result_key, collector_name, collector_fn)
+    def _make_collectors():
+        loadavg_text = Path("/proc/loadavg").read_text() if Path("/proc/loadavg").exists() else ""
+        return [
+            ("cpu_affinity", "taskset", lambda: get_taskset_parsed(pid_tid_pairs)),
+            ("cpus_allowed", "cpus_allowed", lambda: get_task_cpus_allowed_parsed(pid_tid_pairs)),
+            ("loadavg", "loadavg", lambda: parse_loadavg(loadavg_text)),
+            ("lscpu", "lscpu", lambda: parse_lscpu(run_cmd(["lscpu"], timeout=5)[0])),
+            ("task_current_cpu", "task_cpu", lambda: get_task_current_cpu_parsed(pid_tid_pairs)),
+            ("ps_thread", "ps_thread", lambda: get_ps_thread_parsed(pid_tid_pairs)),
+            ("numastat_raw", "numastat", lambda: get_numastat_raw(pid_tid_pairs)),
+            ("npu_topo", "npu_topo", get_npu_smi_topo_parsed),
+            ("npu_smi_info", "npu_smi_info", get_npu_smi_info_parsed),
+            ("mpstat", "mpstat", get_mpstat_parsed),
+            ("perf_llc", "perf_llc", lambda: get_perf_llc_parsed(pid_tid_pairs)),
         ]
+
+    with ThreadPoolExecutor(max_workers=10) as ex:
+        collectors = _make_collectors()
+        futures = [ex.submit(_run_one, name, fn) for _, name, fn in collectors]
+        key_by_name = {name: key for key, name, _ in collectors}
         for fut in as_completed(futures):
             name, data, err = fut.result()
             if err:
                 result["errors"].append(f"{name}: {err}")
             elif data is not None:
-                if name == "taskset":
-                    result["cpu_affinity"] = data
-                elif name == "cpus_allowed":
-                    result["cpus_allowed"] = data
-                elif name == "loadavg":
-                    result["loadavg"] = data
-                elif name == "lscpu":
-                    result["lscpu"] = data
-                elif name == "task_cpu":
-                    result["task_current_cpu"] = data
-                elif name == "ps_thread":
-                    result["ps_thread"] = data
-                elif name == "numastat":
-                    result["numastat_raw"] = data
-                elif name == "npu_topo":
-                    result["npu_topo"] = data
-                elif name == "npu_smi_info":
-                    result["npu_smi_info"] = data
-                elif name == "mpstat":
-                    result["mpstat"] = data
-                elif name == "perf_llc":
-                    result["perf_llc"] = data
+                result[key_by_name[name]] = data
 
-    # taskset 无结果时用 /proc/<pid>/task/<tid>/status 的 Cpus_allowed 回填 cpu_affinity
+    # taskset 无结果时用 Cpus_allowed 回填 cpu_affinity
     if result.get("cpu_affinity") and result.get("cpus_allowed"):
         for k in result["cpu_affinity"]:
             if result["cpu_affinity"][k] is None and result["cpus_allowed"].get(k):
                 result["cpu_affinity"][k] = result["cpus_allowed"][k]
 
-    # 去掉全为 None 的 key，减少输出
     result["errors"] = result["errors"] or None
     if result["errors"] is None:
         del result["errors"]
     return {k: v for k, v in result.items() if v is not None}
+
+
+# ---------------------------------------------------------------------------
+# 输出格式化
+# ---------------------------------------------------------------------------
 
 
 def to_md(data):
@@ -567,6 +471,7 @@ def to_md(data):
     if "lscpu" in data:
         lines.append(f"- **CPU 拓扑**: {data['lscpu']}")
     lines.append("")
+
     if "cpu_affinity" in data:
         lines.append("### CPU 亲和 (taskset)")
         for k, mask in data["cpu_affinity"].items():
@@ -626,11 +531,8 @@ def to_md(data):
 
 def main():
     args = sys.argv[1:]
-    if "--md" in args:
-        args = [a for a in args if a != "--md"]
-        fmt = "md"
-    else:
-        fmt = "json"
+    fmt = "md" if "--md" in args else "json"
+    args = [a for a in args if a != "--md"]
 
     if not args:
         print("用法: collect_system_info.py <tid> [tid ...] [--md]", file=sys.stderr)
@@ -642,10 +544,7 @@ def main():
         sys.exit(1)
 
     data = collect_all(pairs)
-    if fmt == "md":
-        print(to_md(data))
-    else:
-        print(json.dumps(data, ensure_ascii=False, indent=2))
+    print(to_md(data) if fmt == "md" else json.dumps(data, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

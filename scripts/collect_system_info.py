@@ -102,12 +102,10 @@ def parse_npu_topo_numa_mapping(npu_topo_raw, lscpu_parsed):
     再用 lscpu 的 NUMA 信息判断这些CPU属于哪个NUMA node。
     返回: npu_numa_mapping = {npu_id: {"cpu_affinity": [cpu, ...], "numa_nodes": [node, ...]}}
     """
-    # 先找到"NPU"和"CPU Affinity"所在行
     if not npu_topo_raw or not lscpu_parsed:
         return {}
 
     numa_cpu_map = lscpu_parsed.get("numa_cpu_map", {})
-    # 解析 NUMA node -> set(cpu)
     node_cpu = {}
     for node_id, cpu_str in numa_cpu_map.items():
         cpu_set = set()
@@ -120,7 +118,6 @@ def parse_npu_topo_numa_mapping(npu_topo_raw, lscpu_parsed):
                 cpu_set.add(int(part))
         node_cpu[int(node_id)] = cpu_set
 
-    # 解析 NPU 拓扑
     npu_affinity = {}
     lines = npu_topo_raw.splitlines()
     npu_id = None
@@ -138,7 +135,6 @@ def parse_npu_topo_numa_mapping(npu_topo_raw, lscpu_parsed):
                     cpu_list += list(range(start, end + 1))
                 elif part != '':
                     cpu_list.append(int(part))
-            # 计算这些CPU属于哪些NUMA
             numa_nodes = set()
             for node, cpus in node_cpu.items():
                 if set(cpu_list) & cpus:
@@ -147,11 +143,10 @@ def parse_npu_topo_numa_mapping(npu_topo_raw, lscpu_parsed):
                 "cpu_affinity": sorted(cpu_list),
                 "numa_nodes": sorted(list(numa_nodes))
             }
-            npu_id = None  # reset, only one affinity each NPU
+            npu_id = None
     return npu_affinity
 
 def parse_loadavg(text):
-    """解析 /proc/loadavg：只保留 1/5/15 分钟负载。"""
     if not text:
         return None
     parts = text.split()
@@ -164,7 +159,6 @@ def parse_loadavg(text):
 
 
 def parse_lscpu(text):
-    """解析 lscpu 输出：保留 CPU 数、NUMA 节点数、每核线程、每 socket 核数及 NUMA-CPU 映射。"""
     if not text:
         return None
     out = {}
@@ -204,7 +198,6 @@ def parse_lscpu(text):
 
 
 def parse_numastat(text, pids):
-    """解析 numastat -p 输出：每个 PID 在各 NUMA 节点的内存(MB)及总占用。"""
     if not text or not pids:
         return None
     pid_set = {str(p) for p in pids}
@@ -232,7 +225,6 @@ def parse_numastat(text, pids):
 
 
 def _parse_perf_llc_text(text):
-    """从 perf stat 的 stdout+stderr 解析 LLC-load / LLC-load-misses 等。"""
     out = {}
     for m in re.finditer(r"\s*(\d[\d,]*)\s+(LLC-load-misses|LLC-load)(?:\s|#|$)", text):
         try:
@@ -258,7 +250,6 @@ def _parse_perf_llc_text(text):
 
 
 def get_taskset_parsed(pid_tid_pairs):
-    """每个 pid-tid 的 CPU 亲和 mask，支持多种 taskset 输出格式。"""
     out = {}
     for pid, tid in pid_tid_pairs:
         stdout, _, ok = run_cmd(["taskset", "-p", str(tid)], timeout=5)
@@ -277,7 +268,6 @@ def get_taskset_parsed(pid_tid_pairs):
 
 
 def get_task_cpus_allowed_parsed(pid_tid_pairs):
-    """从 /proc/<pid>/task/<tid>/status 读 Cpus_allowed（十六进制 mask）。"""
     out = {}
     for pid, tid in pid_tid_pairs:
         val = _read_proc_field(Path(f"/proc/{pid}/task/{tid}/status"), "Cpus_allowed")
@@ -286,7 +276,6 @@ def get_task_cpus_allowed_parsed(pid_tid_pairs):
 
 
 def get_task_current_cpu_parsed(pid_tid_pairs):
-    """从 /proc/<pid>/task/<tid>/stat 第 39 字段得到当前 CPU。"""
     out = {}
     for pid, tid in pid_tid_pairs:
         stat = Path(f"/proc/{pid}/task/{tid}/stat")
@@ -302,7 +291,6 @@ def get_task_current_cpu_parsed(pid_tid_pairs):
 
 
 def get_numastat_raw(pid_tid_pairs):
-    """numastat -p <pid> 原始输出（按 PID 查询）。"""
     if not pid_tid_pairs:
         return None
     pids = sorted({pid for pid, _ in pid_tid_pairs})
@@ -311,7 +299,6 @@ def get_numastat_raw(pid_tid_pairs):
 
 
 def get_ps_thread_parsed(pid_tid_pairs):
-    """线程粒度 ps：从 ps -L -p <pid> 获取指定 tid 的 %cpu/psr。"""
     if not pid_tid_pairs:
         return None
     pids = sorted({pid for pid, _ in pid_tid_pairs})
@@ -342,7 +329,6 @@ def get_ps_thread_parsed(pid_tid_pairs):
 
 
 def get_npu_smi_topo_raw():
-    """npu-smi info -t topo：返回原始内容（只去除 Legend 后内容）"""
     stdout, _, ok = run_cmd(["npu-smi", "info", "-t", "topo"], timeout=10)
     raw = (stdout or "").strip()
     if not raw:
@@ -356,7 +342,6 @@ def get_npu_smi_topo_raw():
     return text or None
 
 def get_npu_smi_info_parsed():
-    """npu-smi info：解析 NPU 与 PID 的对应关系。"""
     stdout, _, ok = run_cmd(["npu-smi", "info"], timeout=10)
     text = (stdout or "").strip()
     if not text:
@@ -389,7 +374,6 @@ def get_npu_smi_info_parsed():
 
 
 def get_mpstat_parsed():
-    """mpstat -P ALL 1 1：解析 Average 行的 %idle。"""
     stdout, _, ok = run_cmd(["mpstat", "-P", "ALL", "1", "1"], timeout=8)
     if not ok or not stdout:
         return None
@@ -406,7 +390,6 @@ def get_mpstat_parsed():
 
 
 def get_perf_llc_parsed(pid_tid_pairs):
-    """按 tid 分别采集 perf stat -e LLC-load,LLC-load-misses -t <tid> sleep 2。"""
     if not pid_tid_pairs:
         return None
     out = {}
@@ -435,7 +418,6 @@ def get_perf_llc_parsed(pid_tid_pairs):
 
 
 def collect_all(pid_tid_pairs):
-    """并行采集，全部在脚本内 parse，只保留有效结构化信息。"""
     pid_tid_pairs = [(int(pid), int(tid)) for pid, tid in pid_tid_pairs]
     pids = sorted({pid for pid, _ in pid_tid_pairs})
 
@@ -461,10 +443,8 @@ def collect_all(pid_tid_pairs):
         except Exception as e:
             return name, None, str(e)
 
-    # 采集任务：(result_key, collector_name, collector_fn)
     def _make_collectors():
         loadavg_text = Path("/proc/loadavg").read_text() if Path("/proc/loadavg").exists() else ""
-        # note: npu_topo_raw和lscpu都直接文本，到最后阶段再处理映射
         return [
             ("cpu_affinity", "taskset", lambda: get_taskset_parsed(pid_tid_pairs)),
             ("cpus_allowed", "cpus_allowed", lambda: get_task_cpus_allowed_parsed(pid_tid_pairs)),
@@ -490,15 +470,12 @@ def collect_all(pid_tid_pairs):
             if err:
                 result["errors"].append(f"{name}: {err}")
             elif data is not None:
-                # 先存结果（用于三元组后处理）
                 data_buffer[key_by_name[name]] = data
 
-    # 后处理完成三元组映射
     npu_topo_raw = data_buffer.get("npu_topo_raw")
     lscpu = data_buffer.get("lscpu")
     npu_pid_mapping = (data_buffer.get("npu_smi_info") or {}).get("npu_pid_mapping", [])
     npu_numa_mapping = parse_npu_topo_numa_mapping(npu_topo_raw or "", lscpu or {})
-    # 组装 NPU-PID-NUMA 三元组
     npu_pid_numa_triple = []
     for npupid in npu_pid_mapping:
         npu_id = npupid.get("npu_id")
@@ -511,9 +488,8 @@ def collect_all(pid_tid_pairs):
             "numa_nodes": npu_aff.get("numa_nodes", None),
         }
         npu_pid_numa_triple.append(triple)
-    # 供输出和markdown友好展示
-    if npu_pid_numa_triple:
-        result["npu_pid_numa_triple"] = npu_pid_numa_triple
+    result["npu_pid_numa_triple"] = npu_pid_numa_triple
+
     if lscpu is not None:
         result["lscpu"] = lscpu
     if npu_topo_raw is not None:
@@ -522,7 +498,6 @@ def collect_all(pid_tid_pairs):
         if k not in ["npu_topo_raw"]:
             result[k] = data_buffer[k]
 
-    # taskset 无结果时用 Cpus_allowed 回填 cpu_affinity
     if result.get("cpu_affinity") and result.get("cpus_allowed"):
         for k in result["cpu_affinity"]:
             if result["cpu_affinity"][k] is None and result["cpus_allowed"].get(k):
@@ -602,17 +577,20 @@ def to_md(data):
             lines.append(raw)
             lines.append("```")
             lines.append("")
+    # 修正：始终展示 npu_pid_numa_triple，不管内容是否为空
     if "npu_pid_numa_triple" in data:
         triples = data["npu_pid_numa_triple"]
+        lines.append("### NPU-PID-NUMA 三元组 (结合 npu-smi info 与 topo NUMA 映射结果)\n")
         if triples:
-            lines.append("### NPU-PID-NUMA 三元组 (结合 npu-smi info 与 topo NUMA 映射结果)\n")
             for t in triples:
                 npu_id = t.get("npu_id")
                 pid = str(t.get("pid")) if t.get("pid") is not None else "(无进程)"
                 numa_str = ",".join(map(str, t.get("numa_nodes") or [])) if t.get("numa_nodes") else "-"
                 aff_str = ",".join(map(str, t.get("cpu_affinity") or [])) if t.get("cpu_affinity") else "-"
                 lines.append(f"- NPU {npu_id} → PID {pid} | NUMA {numa_str} | Affinity {aff_str}")
-            lines.append("")
+        else:
+            lines.append("> (无 NPU-PID-NUMA 信息)")
+        lines.append("")
     if data.get("errors"):
         lines.append("### 采集失败")
         lines.extend(f"- {e}" for e in data["errors"])

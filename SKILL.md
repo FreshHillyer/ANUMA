@@ -1,147 +1,146 @@
 ---
 name: inference-core-binding-optimization
-description: 当用户想要对推理业务进行时延/吞吐量优化时，应使用此技能。此技能专注于推理关键业务的进程/线程 在Host侧系统部署优化（通过CPU绑核，内存绑核），提升推理业务在Host侧的表现效果。
+description: Use this skill to optimize inference workloads for latency and throughput by performing process/thread-level affinity and NUMA placement tuning on the host system. This skill is focused on optimizing host-side deployments of key inference processes/threads via CPU core binding and memory affinity, enhancing host-side performance.
 ---
 
-# 推理业务的Host侧部署优化
+# Host-Side Optimization for Inference Workloads
 
-这个技能侧重于Host侧的部署优化，旨在消除由于错误拓扑分布导致的长尾时延，时延抖动等问题。对于已确定的推理业务中关键进程/线程，技能依次完成：**收集系统信息 → 潜在瓶颈分析 → 生成绑核策略 → 实施绑核**。
+This skill is dedicated to host-side deployment optimizations aimed at eliminating long-tail latency and latency jitter resulting from suboptimal topology distribution. For identified key processes and threads in inference workloads, the skill proceeds through: **System Information Collection → Bottleneck Analysis → Core Affinity Strategy Generation → Affinity Implementation**.
 
-## 场景
-NPU设备，vllm-ascend推理业务，linux系列操作系统
+## Scenario
+NPU hardware, vllm-ascend inference workloads, Linux systems
 ---
 
-## 工作流摘要
+## Workflow Summary
 
-| 步骤 | 名称 | 主要输出 |
-|------|------|----------|
-| Phase 1 | 关键进程/线程定位 | 关键进程/线程列表（含角色） |
-| Phase 2 | 收集系统信息 | 系统信息 |
-| Phase 3 | 潜在瓶颈分析 | 瓶颈分析报告 |
-| Phase 4 | 生成绑核策略 | 可执行绑核命令列表 |
-| Phase 5 | 实施绑核 | 执行结果与验证报告 |
+| Step    | Name                          | Main Output                          |
+|---------|-------------------------------|--------------------------------------|
+| Phase 1 | Key Process/Thread Discovery  | List of key processes/threads (roles)|
+| Phase 2 | System Information Collection | System information                   |
+| Phase 3 | Bottleneck Analysis           | Bottleneck analysis report           |
+| Phase 4 | Core Affinity Strategy        | List of executable affinity commands |
+| Phase 5 | Affinity Implementation       | Execution & verification report      |
 
 ---
 
-### Phase 1：关键进程/线程定位
+### Phase 1: Key Process/Thread Discovery
 
-1. 使用 **WebFetch** 去加载搜索vllm-ascend(`https://docs.vllm.ai/en/latest/design/arch_overview/#class-hierarchy`)，vllm(`https://docs.vllm.ai/en/latest/`)以及其他的相关资料，定位相关进程组中所有关键进程/线程，并结合其关键作用。
-2. 确认当前的推理进程组.
+1. Use **WebFetch** to consult vllm-ascend (`https://docs.vllm.ai/en/latest/design/arch_overview/#class-hierarchy`), vllm (`https://docs.vllm.ai/en/latest/`), and other relevant sources to identify all key processes/threads in the associated process groups and their respective roles.
+2. Identify currently active inference process groups.
 ```sh
 npu-smi info
 ```
-定位相关父进程组，以及进程组下所有的线程。**一定要使用grep来抓取关键线程**，阻止输出过长
+Locate parent process groups and enumerate all threads within those groups. **Always use `grep` to filter for critical threads** to prevent overly verbose output:
 ```
-ps -T -p <pid> -o pid,tid,comm |grep xxx
+ps -T -p <pid> -o pid,tid,comm | grep xxx
 ```
-3. 输出模板见下面表格，取最重要的线程（top 20～30）的线程。
+3. Record the most important threads (top 20–30) in the following table:
 
-| PID/TID | 名称 | 角色 | 关键作用 |
-|--------|------|-----|---------|
-| ...    | ...   | ...   | ... |
-| ...    | ...   | ...   | ... |
-
---- 
-
-### Phase 2: 收集系统信息
-
-**输入**：Phase 1 的关键进程（线程）列表（至少包含要采集的 **tid**）。
-
-**动作**：
-1. **打流以维持业务压力**：读取 `config/load_command.yaml` 中的 `load_command`，在**采集系统信息前 20 秒**启动该命令（必须后台运行，使采集期间持续存在业务压力）。等待约 20 秒后再执行采集。
-2. **采集脚本执行**：调用 `scripts/collect_system_info.py <tid> [tid ...] --md`）来采集系统信息，输出结构化的摘要信息）。
-3. **必要信息确认**：确认包含如下信息：
-    - NPU拓扑
-    - CPU拓扑
-    - 当前PID-NPU映射
-    - CPU亲和状态
-    - 进程内存分布
-    - cache使用情况  
-
-在必要信息充足的情况下，**不额外调用工具**。如果认为信息仍然不足，**额外调用工具**，进行采集。
+| PID/TID | Name | Role | Key Function |
+|---------|------|------|--------------|
+| ...     | ...  | ...  | ...          |
+| ...     | ...  | ...  | ...          |
 
 ---
 
-### Phase 3: 潜在瓶颈分析
+### Phase 2: System Information Collection
 
-**专家经验**：
-- 多 Worker 并行计算中，整体时延取决于最慢的 Worker。因此Worker进程的分布最好 **物理对称**，保持各个Worker时延类似，
--  LLC cache miss 造成的访存时延影响大，算子下发线程对延迟极度敏感。在NUMA资源充足的时候，保持算子下发线程所在的NUMA不要有其他的高cache使用线程，降低cache miss次数。
-- 算子下发线程对 NPU 亲和关系敏感，亲和部署会提升下发速度。
-- 所有通信相关的连接，物理拓扑越接近，效率越快。
-- 线程可以按照cpu粒度绑定，这样可以更好利用 L1/L2 cache。
-- 相邻NUMA之间的物理距离更近，在NPU亲和NUMA的压力较大时候，可以将亲近的线程迁移到相邻NUMA
-- Worker进程的分布和CPU拓扑 **物理对称**，保持各个Worker时延类似，
+**Input:** Key process/thread list from Phase 1 (at minimum, all target **tids** to collect).
 
+**Actions:**
+1. **Apply synthetic load to maintain service pressure:** Read the `load_command` from `config/load_command.yaml` and start the command **20 seconds before system information collection** (execute in background to ensure active workload persists during collection). Wait ~20 seconds before collecting.
+2. **Run the collection script:** Invoke `scripts/collect_system_info.py <tid> [tid ...] --md` to collect system information and summarize results in structured form.
+3. **Verify sufficiency of key data:** Ensure the output includes the following information:
+    - NPU topology
+    - CPU topology
+    - Current PID–NPU mapping
+    - CPU affinity status
+    - Process memory distribution
+    - Cache usage
 
-**动作**：
-分析业务热点进程/线程的潜在瓶颈，包括但不限于：
-- 拓扑亲和分配错误 —— 例如算子下发线程不在对应NPU亲和的NUMA，导致算子下发速度降低
-- L3 cache 竞争过大 —— 例如算子下发线程和其他高cache使用线程同NUMA，导致cache miss增加，访存速度降低
-- 存在较大进程（线程）间通信的进程（线程），物理部署遥远（跨 P/跨 NUMA）导致通信延迟
-- 绑核过于集中在部分 CPU，导致 CPU 资源占有率过高、调度竞争
-- 单 NUMA 内内存使用率过高，导致内存频繁刷入刷出，访存速度降低
+If sufficient, **avoid extra tooling**; if insufficient, **supplement with additional tools** to gather what is required.
 
-**输出**：瓶颈分析报告
+---
+
+### Phase 3: Bottleneck Analysis
+
+**Expert Guidelines:**
+- In multi-worker parallel computation, overall latency is governed by the slowest worker. For best results, worker processes should be deployed in a **physically symmetric** way to ensure comparable latency across all workers.
+- LLC cache misses increase memory access latency significantly. Threads responsible for operator dispatch are extremely latency-sensitive; ensure, where NUMA resources permit, that operator dispatch threads’ NUMA node does not host other cache-intensive threads, to reduce cache misses.
+- Operator dispatch threads are sensitive to NPU affinity—affinity to the relevant NPU node boosts dispatch speed.
+- For all communication-heavy links, physical proximity in topology improves performance.
+- Threads can be bound at CPU granularity to better leverage L1/L2 cache.
+- Neighboring NUMA nodes are physically closer; when preferred NUMA is heavily loaded, migrating nearby threads to adjacent NUMA nodes can help.
+- Worker process placement should be **physically symmetric** to the CPU topology for consistent worker latencies.
+
+**Actions:**
+Analyze potential bottlenecks for hot processes/threads, including (but not limited to):
+- Topology misalignment—for example, operator dispatch threads not on NUMA nodes affiliated with their NPU, leading to slowdowns.
+- L3 cache contention—e.g., operator dispatch thread shares NUMA with another cache-heavy thread, increasing cache misses and memory access latency.
+- Significant inter-process/thread communication between entities that are deployed with high physical/NUMA distance, causing increased latency.
+- Over-concentration of affinity on particular CPUs, leading to high resource occupancy and scheduling conflicts.
+- Excessive memory usage on a single NUMA node, causing frequent memory page-ins/outs and degraded memory performance.
+
+**Output:** Bottleneck analysis report:
 ```markdown
-## 瓶颈摘要
-（拓扑亲和、Cache、通信、绑核分布、网络、内存等）
+## Bottleneck Summary
+(Topology affinity, cache, communication, CPU affinity distribution, network, memory, etc.)
 
-## 热点进程（线程）与瓶颈对应
-| PID/TID | 名称 | 角色 | 关键作用 |主要瓶颈/依据 |
-|--------|------|-----|---------|---｜
-| ...    | ...   | ...   | ... |..|
-| ...    | ...   | ...   | ... |..|
+## Hot Process/Thread & Bottleneck Mapping
+| PID/TID | Name | Role | Key Function | Main Bottleneck/Evidence |
+|---------|------|------|--------------|--------------------------|
+| ...     | ...  | ...  | ...          | ...                      |
+| ...     | ...  | ...  | ...          | ...                      |
 ```
 
 ---
 
-### Phase 4：生成绑核策略
+### Phase 4: Core Affinity Strategy Generation
 
-**输入**：Phase 1 的关键进程（线程）列表 + Phase 3 的潜在瓶颈分析报告。
+**Input:** Key process/thread list (Phase 1) + bottleneck analysis report (Phase 3).
 
-**动作**：根据瓶颈分析，为每个关键 **PID（或 TID）** 给出 CPU 亲和（taskset）建议，输出**可执行命令列表**及执行顺序、注意事项。
+**Actions:** Based on the bottleneck analysis, recommend CPU/core affinity (using `taskset`) for each target **PID or TID**, outputting an **executable list of commands** detailing sequence and any special notes.
 
-**输出**：可执行的绑核脚本，将最终脚本以`bindcore.sh`存在`scripts`目录下，供 Phase 4 实施。参考`reference/bindcore.sh`
+**Output:** Executable affinity script. Save the final script as `bindcore.sh` in the `scripts` directory, to be used for Phase 4 implementation. Refer to `reference/bindcore.sh` as an example.
 
-**绑核策略输出模板**：
+**Affinity Strategy Output Template:**
 
 ```markdown
-# 绑核策略
-| 进程（线程）/PID | 建议命令 |
-|------------------|----------|
-| ...              | taskset -cp <cpu_list> <pid> |
-| ...              | migratepages <pid> <from-nodes> <to-nodes> |
+# Core Affinity Strategy
+| Process/Thread (PID) | Recommended Command                 |
+|----------------------|-------------------------------------|
+| ...                  | taskset -cp <cpu_list> <pid>        |
+| ...                  | migratepages <pid> <from-nodes> <to-nodes> |
 
-## 将最终脚本以`bindcore.sh`存在`scripts`目录下
+## Save the final script as `bindcore.sh` in the `scripts` directory
 ...
 ```
 
 ---
 
-### Phase 5：实施绑核
+### Phase 5: Affinity Implementation
 
-**输入**：Phase 3 生成的绑核命令列表及执行顺序，询问用户是否执行绑核。
+**Input:** Generated affinity command list and order from Phase 4; confirm with user whether to proceed.
 
-**动作**：
-1. 按`bindcore.sh`运行绑核命令（对已运行进程/线程使用 taskset 或 numactl）。
-2. **验证**：对已设置绑核的进程/线程执行 `taskset -p <pid>` 或查看 `/proc/<pid>/status` 中的 `Cpus_allowed`/`Mems_allowed`，确认与策略一致。
-3. 某条失败时：记录失败命令与错误信息，继续其余命令；在最终报告中汇总失败项。
+**Actions:**
+1. Execute affinity commands from `bindcore.sh`. For running processes/threads, use `taskset` or `numactl` as appropriate.
+2. **Verification:** For each modified process/thread, verify with `taskset -p <pid>` or check `/proc/<pid>/status` fields `Cpus_allowed`/`Mems_allowed` to confirm conformance to strategy.
+3. On failure of any command: log the failed command and error message, proceed with the remaining commands, and summarize all failures in the final report.
 
-**输出**：执行结果与验证报告（可合并到「优化结果报告」）。
+**Output:** Execution and validation report (can be merged into the “Optimization Result Report”).
 
-**优化结果报告模板**：
+**Optimization Result Report Template:**
 
 ```markdown
-# 推理绑核优化结果报告
+# Inference Core Affinity Optimization Result Report
 
-## 关键进程（线程）与绑核前状态
-- 列表：（同 Phase 1）
-- CPU/NUMA 摘要：（来自 Phase 2 采集）
+## Key Processes/Threads & Pre-Affinity Status
+- List: (as per Phase 1)
+- CPU/NUMA Summary: (from Phase 2 collection)
 
-## 已执行绑核策略
-- 命令列表及执行结果（成功/失败）
+## Executed Affinity Strategy
+- Command list with execution result (success/failure)
 
-## 性能对比（可选）
-- 绑核前后指标（由用户或监控提供）
+## Performance Comparison (Optional)
+- Pre- and post-affinity metrics (supplied by user or monitoring system)
 ```

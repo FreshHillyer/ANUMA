@@ -95,11 +95,33 @@ def parse_tids(args):
 # 解析器：纯函数，输入文本输出结构化数据
 # ---------------------------------------------------------------------------
 
+def _expand_cpu_str(cpu_str):
+    """将 '144-167' 或 '0-23,48-71' 展开为 CPU 列表。"""
+    cpu_list = []
+    for part in cpu_str.replace(" ", "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            a, b = part.split("-", 1)
+            try:
+                cpu_list.extend(range(int(a.strip()), int(b.strip()) + 1))
+            except ValueError:
+                pass
+        else:
+            try:
+                cpu_list.append(int(part))
+            except ValueError:
+                pass
+    return sorted(cpu_list)
+
+
 def parse_npu_topo_numa_mapping(npu_topo_raw, lscpu_parsed):
     """
-    从 npu-smi info -t topo 的文本和 lscpu 结果，尽量获取 NPU 的 CPU Affinity 映射 NUMA。
-    假设 topo 原始文本中有 "CPU Affinity: 0-15" 导致 [0-15] 这些CPU全部属于该NPU，
-    再用 lscpu 的 NUMA 信息判断这些CPU属于哪个NUMA node。
+    从 npu-smi info -t topo 的文本和 lscpu 结果，解析 NPU → CPU Affinity，再映射到 NUMA。
+    支持两种 topo 格式：
+    1) 行内 "CPU Affinity : 144-167"
+    2) 表格式：每行以 NPU<n> 开头，最后一列为 CPU 范围（如 144-167）
     返回: npu_numa_mapping = {npu_id: {"cpu_affinity": [cpu, ...], "numa_nodes": [node, ...]}}
     """
     if not npu_topo_raw or not lscpu_parsed:
@@ -108,42 +130,41 @@ def parse_npu_topo_numa_mapping(npu_topo_raw, lscpu_parsed):
     numa_cpu_map = lscpu_parsed.get("numa_cpu_map", {})
     node_cpu = {}
     for node_id, cpu_str in numa_cpu_map.items():
-        cpu_set = set()
-        for part in cpu_str.split(','):
-            part = part.strip()
-            if '-' in part:
-                start, end = [int(x) for x in part.split('-')]
-                cpu_set.update(range(start, end + 1))
-            elif part != '':
-                cpu_set.add(int(part))
-        node_cpu[int(node_id)] = cpu_set
+        node_cpu[int(node_id)] = set(_expand_cpu_str(cpu_str))
 
     npu_affinity = {}
     lines = npu_topo_raw.splitlines()
-    npu_id = None
+    header_found = any("CPU" in line and "Affinity" in line for line in lines)
+
     for line in lines:
         m = re.match(r"^\s*NPU\s*(\d+)", line, re.I)
-        if m:
-            npu_id = int(m.group(1))
-        aff_m = re.search(r"CPU\s*Affinity\s*:\s*([0-9,\-\s]+)", line)
-        if npu_id is not None and aff_m:
-            cpu_str = aff_m.group(1).replace(' ', '')
-            cpu_list = []
-            for part in cpu_str.split(','):
-                if '-' in part:
-                    start, end = [int(x) for x in part.split('-')]
-                    cpu_list += list(range(start, end + 1))
-                elif part != '':
-                    cpu_list.append(int(part))
-            numa_nodes = set()
-            for node, cpus in node_cpu.items():
-                if set(cpu_list) & cpus:
-                    numa_nodes.add(node)
-            npu_affinity[npu_id] = {
-                "cpu_affinity": sorted(cpu_list),
-                "numa_nodes": sorted(list(numa_nodes))
-            }
-            npu_id = None
+        if not m:
+            continue
+        npu_id = int(m.group(1))
+        cpu_list = None
+
+        # 格式1: 行内 "CPU Affinity : 144-167"
+        aff_m = re.search(r"CPU\s*Affinity\s*:\s*([0-9,\-\s]+)", line, re.I)
+        if aff_m:
+            cpu_list = _expand_cpu_str(aff_m.group(1))
+        # 格式2: 表格式，最后一列为 CPU 范围（如 144-167）
+        if not cpu_list:
+            parts = line.split()
+            if len(parts) >= 2:
+                last = parts[-1].strip()
+                if re.match(r"^[0-9]+-[0-9]+$", last) or re.match(r"^[0-9]+,[0-9\-]+$", last):
+                    cpu_list = _expand_cpu_str(last)
+
+        if not cpu_list:
+            continue
+        numa_nodes = set()
+        for node, cpus in node_cpu.items():
+            if set(cpu_list) & cpus:
+                numa_nodes.add(node)
+        npu_affinity[npu_id] = {
+            "cpu_affinity": cpu_list,
+            "numa_nodes": sorted(numa_nodes),
+        }
     return npu_affinity
 
 def parse_loadavg(text):
@@ -577,19 +598,32 @@ def to_md(data):
             lines.append(raw)
             lines.append("```")
             lines.append("")
-    # 修正：始终展示 npu_pid_numa_triple，不管内容是否为空
+    # NPU-PID-NUMA 三元组：npu-smi info（NPU↔PID）+ topo（NPU↔CPU）+ lscpu（NUMA↔CPU）→ NPU-PID-NUMA
     if "npu_pid_numa_triple" in data:
         triples = data["npu_pid_numa_triple"]
-        lines.append("### NPU-PID-NUMA 三元组 (结合 npu-smi info 与 topo NUMA 映射结果)\n")
+        lines.append("### NPU-PID-NUMA 三元组 (npu-smi info + topo CPU Affinity + lscpu NUMA 映射)")
+        lines.append("")
         if triples:
+            lines.append("| NPU | PID | NUMA node(s) | CPU Affinity |")
+            lines.append("|-----|-----|--------------|--------------|")
             for t in triples:
-                npu_id = t.get("npu_id")
-                pid = str(t.get("pid")) if t.get("pid") is not None else "(无进程)"
-                numa_str = ",".join(map(str, t.get("numa_nodes") or [])) if t.get("numa_nodes") else "-"
-                aff_str = ",".join(map(str, t.get("cpu_affinity") or [])) if t.get("cpu_affinity") else "-"
-                lines.append(f"- NPU {npu_id} → PID {pid} | NUMA {numa_str} | Affinity {aff_str}")
+                npu_id = t.get("npu_id", "")
+                pid = t.get("pid")
+                pid_str = str(pid) if pid is not None else "(无进程)"
+                numa_nodes = t.get("numa_nodes") or []
+                numa_str = ",".join(map(str, numa_nodes)) if numa_nodes else "-"
+                aff = t.get("cpu_affinity") or []
+                if not aff:
+                    aff_str = "-"
+                elif aff == list(range(aff[0], aff[-1] + 1)):
+                    aff_str = f"{aff[0]}-{aff[-1]}"
+                else:
+                    aff_str = ",".join(map(str, aff))
+                    if len(aff_str) > 36:
+                        aff_str = aff_str[:33] + "..."
+                lines.append(f"| {npu_id} | {pid_str} | {numa_str} | {aff_str} |")
         else:
-            lines.append("> (无 NPU-PID-NUMA 信息)")
+            lines.append("> (无 NPU-PID-NUMA 信息，需 npu-smi info 与 topo 及 lscpu)")
         lines.append("")
     if data.get("errors"):
         lines.append("### 采集失败")

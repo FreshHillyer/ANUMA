@@ -51,7 +51,7 @@ ps -T -p <pid> -o pid,tid,comm | grep xxx
 **Input:** Key process/thread list from Phase 1 (at minimum, all target **tids** to collect).
 
 **Actions:**
-1. **Apply synthetic load to maintain service pressure:** Read the `load_command` from `config/load_command.yaml` and start the command **20 seconds before system information collection** (execute in background to ensure active workload persists during collection). Wait ~20 seconds before collecting.
+1. **Apply synthetic load to maintain service pressure:** Read the `init_command` from `config/load_command.yaml` and start the command **20 seconds before system information collection** (execute in background to ensure active workload persists during collection). Wait ~20 seconds before collecting.
 2. **Run the collection script:** Invoke `scripts/collect_system_info.py <tid> [tid ...] --md` to collect system information and summarize results in structured form.
 3. **Verify sufficiency of key data:** Ensure the output includes the following information:
     - NPU topology
@@ -143,7 +143,6 @@ Analyze potential bottlenecks for hot processes/threads, including (but not limi
 
 ## Executed Affinity Strategy
 - Command list with execution result (success/failure)
-
-## Performance Comparison (Optional)
-- Pre- and post-affinity metrics (supplied by user or monitoring system)
 ```
+
+### 

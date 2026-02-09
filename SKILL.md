@@ -15,23 +15,20 @@ NPU hardware, vllm-ascend inference workloads, Linux systems
 
 | Step    | Name                          | Main Output                          |
 |---------|-------------------------------|--------------------------------------|
-| Phase 1 | Key Process/Thread Discovery  | List of key processes/threads (roles)|
-| Phase 2 | System Information Collection | System information                   |
-| Phase 3 | Bottleneck Analysis           | Bottleneck analysis report           |
-| Phase 4 | Core Affinity Strategy        | List of executable affinity commands |
-| Phase 5 | Affinity Implementation       | Execution & verification report      |
+| Phase 1 | System Information Collection  | List of key processes/threads (roles)| 
+| Phase 2 | Bottleneck Analysis           | Bottleneck analysis report           |
+| Phase 3 | Core Affinity Strategy        | List of executable affinity commands |
+| Phase 4 | Affinity Implementation       | Execution & verification report      |
 
 ---
 
-### Phase 1: Key Process/Thread Discovery
+### Phase 1: Key Process/Thread Identification & System Information Collection
 
-You can discover the key process/threads during `topology-perception-and-bottleneck-discovery` (**please check if you HAVE such a skill**)
+Verify whether the `topology-perception-and-bottleneck-discovery` skill has already been executed. If not, initiate the `topology-perception-and-bottleneck-discovery` skill to gather comprehensive system and topology data. If this step has been completed, **proceed directly to Phase 2**.
 
-***MUST**:utilize ` topology-perception-and-bottleneck-discovery`
+**Requirement:** Ensure that `topology-perception-and-bottleneck-discovery` has been executed prior to continuing.
 
-If already have key PIDs/TIDs, **skip to Phase 2**.
-
-Record the most important threads (top 20–30) in the following table:
+Record the most important threads (top 10-20) in the following table:
 
 | PID/TID | Name | Role | Key Function |
 |---------|------|------|--------------|
@@ -40,17 +37,7 @@ Record the most important threads (top 20–30) in the following table:
 
 ---
 
-
-### Phase 2: System Information Collection
-
-
-**Input:** Key process/thread list from Phase 1 (at minimum, all target **tids** to collect).
-
-**Actions:**: execute `topology-perception-and-bottleneck-discovery` to collect information
-
----
-
-### Phase 3: Bottleneck Analysis
+### Phase 2: Bottleneck Analysis
 
 **Expert Guidelines:**
 - In multi-worker parallel computation, overall latency is governed by the slowest worker. For best results, worker processes should be deployed in a **physically symmetric** way to ensure comparable latency across all workers.
@@ -83,7 +70,7 @@ Analyze potential bottlenecks for hot processes/threads, including (but not limi
 
 ---
 
-### Phase 4: Core Affinity Strategy Generation
+### Phase 3: Core Affinity Strategy Generation
 
 **Actions:** Based on the bottleneck analysis, recommend CPU/core affinity (using `taskset`) for each target **PID or TID**, outputting an **executable list of commands** detailing sequence and any special notes.
 
@@ -141,7 +128,7 @@ taskset -acp 64-255 3000
 - Output the commands to a file named `bindcore.sh` UNDER the `tmp/` of SKILL DIRECTORY. 
 ---
 
-### Phase 5: Affinity Implementation
+### Phase 4: Affinity Implementation
 
 **Actions:**
 1. Run `scripts/benchmark.sh` silently, record the benchmark performance before optimization.

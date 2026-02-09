@@ -65,7 +65,6 @@ Analyze potential bottlenecks for hot processes/threads, including (but not limi
 | PID/TID | Name | Role | Key Function | Main Bottleneck/Evidence |
 |---------|------|------|--------------|--------------------------|
 | ...     | ...  | ...  | ...          | ...                      |
-| ...     | ...  | ...  | ...          | ...                      |
 ```
 
 ---

@@ -49,8 +49,8 @@ ps -T -p <pid> -o pid,tid,comm | grep xxx
 ### Phase 2: System Information Collection
 
 **Actions:**
-1. **Apply synthetic load to maintain service pressure:** Read the `init_command` from `config/load_command.yaml` and start the command **20 seconds before system information collection** (execute in background to ensure active workload persists during collection). Wait ~20 seconds before collecting.
-2. **Run the collection script:** Invoke `scripts/collect_system_info.py <tid> [tid ...] --md` to collect system information and summarize results in structured form.
+1. **Apply synthetic load to maintain service pressure:** Run `scripts/benchmark.sh` **20 seconds before system information collection** (execute in background to ensure active workload persists during collection). Wait ~20 seconds before collecting.
+2. **Run collection script:** Invoke `scripts/collect_system_info.py <tid> [tid ...] --md` to collect system information and summarize results in structured form.
 3. **Verify sufficiency of key data:** Ensure the output includes the following information:
     - NPU topology
     - CPU topology
@@ -137,7 +137,7 @@ taskset -acp 24-31 2000
 # Worker 2 Key threads
 taskset -cp 32-39 2002 && \
 taskset -cp 40-47 2003
-
+ 
 # Others
 migratepages 3000 all 2-7 && \
 taskset -acp 48-191 3000
@@ -154,23 +154,12 @@ taskset -acp 48-191 3000
 ### Phase 5: Affinity Implementation
 
 **Actions:**
-1. Execute affinity commands from `bindcore.sh`. For running processes/threads, use `taskset` or `numactl` as appropriate.
-2. **Verification:** For each modified process/thread, verify with `taskset -p <pid>` or check `/proc/<pid>/status` fields `Cpus_allowed`/`Mems_allowed` to confirm conformance to strategy.
-3. On failure of any command: log the failed command and error message, proceed with the remaining commands, and summarize all failures in the final report.
+1. Run `scripts/benchmark.sh`, record the benchmark performance before optimization.
+2. Execute `tmp/bindcore.sh`, do affnity implementation. Verify with `taskset -p <pid>` or check `/proc/<pid>/status` fields `Cpus_allowed`/`Mems_allowed` to confirm conformance to strategy.
+3. Run `scripts/benchmark.sh`, record the benchmark performance after optimization.
 
-**Output:** Execution and validation report (can be merged into the “Optimization Result Report”).
-
-**Optimization Result Report Template:**
+**Output:** The affinity performance.
 
 ```markdown
-# Inference Core Affinity Optimization Result Report
-
-## Key Processes/Threads & Pre-Affinity Status
-- List: (as per Phase 1)
-- CPU/NUMA Summary: (from Phase 2 collection)
-
-## Executed Affinity Strategy
-- Command list with execution result (success/failure)
+# Optimization Results
 ```
-
-### 

@@ -48,11 +48,9 @@ ps -T -p <pid> -o pid,tid,comm | grep xxx
 
 ### Phase 2: System Information Collection
 
-**Input:** Key process/thread list from Phase 1 (at minimum, all target **tids** to collect).
-
 **Actions:**
-1. **Apply synthetic load to maintain service pressure:** Read the `init_command` from `config/load_command.yaml` and start the command **20 seconds before system information collection** (execute in background to ensure active workload persists during collection). Wait ~20 seconds before collecting.
-2. **Run the collection script:** Invoke `scripts/collect_system_info.py <tid> [tid ...] --md` to collect system information and summarize results in structured form.
+1. **Apply synthetic load to maintain service pressure:** Run `scripts/benchmark.sh` **20 seconds before system information collection** (execute in background to ensure active workload persists during collection). Wait ~20 seconds before collecting.
+2. **Run collection script:** Invoke `scripts/collect_system_info.py <tid> [tid ...] --md` to collect system information and summarize results in structured form.
 3. **Verify sufficiency of key data:** Ensure the output includes the following information:
     - NPU topology
     - CPU topology
@@ -86,10 +84,7 @@ Analyze potential bottlenecks for hot processes/threads, including (but not limi
 
 **Output:** Bottleneck analysis report:
 ```markdown
-## Bottleneck Summary
-(Topology affinity, cache, communication, CPU affinity distribution, network, memory, etc.)
-
-## Hot Process/Thread & Bottleneck Mapping
+# Hot Process/Thread & Bottleneck Mapping
 | PID/TID | Name | Role | Key Function | Main Bottleneck/Evidence |
 |---------|------|------|--------------|--------------------------|
 | ...     | ...  | ...  | ...          | ...                      |
@@ -100,49 +95,71 @@ Analyze potential bottlenecks for hot processes/threads, including (but not limi
 
 ### Phase 4: Core Affinity Strategy Generation
 
-**Input:** Key process/thread list (Phase 1) + bottleneck analysis report (Phase 3).
-
 **Actions:** Based on the bottleneck analysis, recommend CPU/core affinity (using `taskset`) for each target **PID or TID**, outputting an **executable list of commands** detailing sequence and any special notes.
 
-**Output:** Executable affinity script. Save the final script as `bindcore.sh` in the `scripts` directory, to be used for Phase 4 implementation. Refer to `reference/bindcore.sh` as an example.
+* **Example**:
+Assume I'm assigning numa 0 to process 1000(with threads 1000~1010, among wich thread 1002 and 1003 are important threads):
 
-**Affinity Strategy Output Template:**
+Assmue Numa 0 has CPU 0-31, and Numa 1 has CPU 32-63.
 
-```markdown
-# Core Affinity Strategy
-| Process/Thread (PID) | Recommended Command                 |
-|----------------------|-------------------------------------|
-| ...                  | taskset -cp <cpu_list> <pid>        |
-| ...                  | migratepages <pid> <from-nodes> <to-nodes> |
+Then I should:
+- `migratepages 1000 all 0` to migrate the process memory to NUMA 0
+- `taskset -acp 0-7 1000` to assign the default cpu list for process 1000
+- `taskset -cp 8-15 1000` to assign the cpu list for for main thread 1000
+- `taskset -cp 16-23 1002` to assign the cpu list for for main thread 1002
+- `taskset -cp 24-31 1003` to assign the cpu list for important thread 1003
 
-## Save the final script as `bindcore.sh` in the `scripts` directory
-...
+
+Similarly, I'm assigning numa 1 to process 2000(with threads 2000~2010, among wich thread 2002 and 2003 are important threads) to avoid resource contention with process 1000:
+- `migratepages 2000 all 1` to migrate the process memory to NUMA 1
+- `taskset -acp 32-39 2000` to assign the default cpu list for process 2000
+- `taskset -cp 40-47 2000` to assign the cpu list for for main thread 2000
+- `taskset -cp 48-55 2002` to assign the cpu list for important thread 2002
+- `taskset -cp 56-63 2003` to assign the cpu list for important thread 2003
+
+If some process are less important, they can share the resources:
+- `migratepages 3000 all 2-7` to migrate the process memory to NUMA 1
+- `taskset -acp 24-191 3000` to assign the cpu list for process 3000 without splitting the cpu list for important threads and less important threads, because the process is less important and we don't care about the resource contention within the process. But we assign the cpu list not overlapping with the cpu list of process 1000/2000 to avoid resource contention between process 3000 and process 1000/2000.
+
+example:
+```bash 
+# Worker 1
+migratepages 1000 all 0 && \
+taskset -acp 0-7 1000
+# Worker 1 Key threads
+taskset -cp 8-15 1000 && \
+taskset -cp 16-23 1002 && \
+taskset -cp 24-31 1003
+
+# Worker 2
+migratepages 2000 all 1 && \
+taskset -acp 32-39 2000
+# Worker 2 Key threads
+taskset -cp 40-47 2000 && \
+taskset -cp 48-55 2002 && \
+taskset -cp 58-63 2003
+ 
+# Others
+migratepages 3000 all 2-7 && \
+taskset -acp 64-255 3000
 ```
+**NOTE**: 
+  - NEVER Create new conventions in your affinity strategy
+  - Don't be too wordy in the script, no need for `echo`
 
+- If `bindcore.sh` already exists, remove the old one.
+- Output the commands to a file named `bindcore.sh` UNDER the `tmp/` of SKILL DIRECTORY. 
 ---
 
 ### Phase 5: Affinity Implementation
 
-**Input:** Generated affinity command list and order from Phase 4; confirm with user whether to proceed.
-
 **Actions:**
-1. Execute affinity commands from `bindcore.sh`. For running processes/threads, use `taskset` or `numactl` as appropriate.
-2. **Verification:** For each modified process/thread, verify with `taskset -p <pid>` or check `/proc/<pid>/status` fields `Cpus_allowed`/`Mems_allowed` to confirm conformance to strategy.
-3. On failure of any command: log the failed command and error message, proceed with the remaining commands, and summarize all failures in the final report.
+1. Run `scripts/benchmark.sh`, record the benchmark performance before optimization.
+2. Execute `tmp/bindcore.sh`, do affnity implementation. Verify with `taskset -p <pid>` or check `/proc/<pid>/status` fields `Cpus_allowed`/`Mems_allowed` to confirm conformance to strategy.
+3. Run `scripts/benchmark.sh`, record the benchmark performance after optimization.
 
-**Output:** Execution and validation report (can be merged into the “Optimization Result Report”).
-
-**Optimization Result Report Template:**
+**Output:** The affinity performance.
 
 ```markdown
-# Inference Core Affinity Optimization Result Report
-
-## Key Processes/Threads & Pre-Affinity Status
-- List: (as per Phase 1)
-- CPU/NUMA Summary: (from Phase 2 collection)
-
-## Executed Affinity Strategy
-- Command list with execution result (success/failure)
+# Optimization Results
 ```
-
-### 

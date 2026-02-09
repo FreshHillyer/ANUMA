@@ -84,10 +84,7 @@ Analyze potential bottlenecks for hot processes/threads, including (but not limi
 
 **Output:** Bottleneck analysis report:
 ```markdown
-## Bottleneck Summary
-(Topology affinity, cache, communication, CPU affinity distribution, network, memory, etc.)
-
-## Hot Process/Thread & Bottleneck Mapping
+# Hot Process/Thread & Bottleneck Mapping
 | PID/TID | Name | Role | Key Function | Main Bottleneck/Evidence |
 |---------|------|------|--------------|--------------------------|
 | ...     | ...  | ...  | ...          | ...                      |
@@ -103,20 +100,22 @@ Analyze potential bottlenecks for hot processes/threads, including (but not limi
 * **Example**:
 Assume I'm assigning numa 0 to process 1000(with threads 1000~1010, among wich thread 1002 and 1003 are important threads):
 
-Assmue Numa 0 has CPU 0-23, and Numa 1 has CPU 24-47.
+Assmue Numa 0 has CPU 0-31, and Numa 1 has CPU 32-63.
 
 Then I should:
 - `migratepages 1000 all 0` to migrate the process memory to NUMA 0
 - `taskset -acp 0-7 1000` to assign the default cpu list for process 1000
-- `taskset -cp 8-15 1002` to assign the cpu list for important thread 1002
-- `taskset -cp 16-23 1003` to assign the cpu list for important thread 1003
+- `taskset -cp 8-15 1000` to assign the cpu list for for main thread 1000
+- `taskset -cp 16-23 1002` to assign the cpu list for for main thread 1002
+- `taskset -cp 24-31 1003` to assign the cpu list for important thread 1003
 
 
 Similarly, I'm assigning numa 1 to process 2000(with threads 2000~2010, among wich thread 2002 and 2003 are important threads) to avoid resource contention with process 1000:
 - `migratepages 2000 all 1` to migrate the process memory to NUMA 1
-- `taskset -acp 24-31 2000` to assign the default cpu list for process 2000
-- `taskset -cp 32-39 2002` to assign the cpu list for important thread 2002
-- `taskset -cp 40-47 2003` to assign the cpu list for important thread 2003
+- `taskset -acp 32-39 2000` to assign the default cpu list for process 2000
+- `taskset -cp 40-47 2000` to assign the cpu list for for main thread 2000
+- `taskset -cp 48-55 2002` to assign the cpu list for important thread 2002
+- `taskset -cp 56-63 2003` to assign the cpu list for important thread 2003
 
 If some process are less important, they can share the resources:
 - `migratepages 3000 all 2-7` to migrate the process memory to NUMA 1
@@ -128,19 +127,21 @@ example:
 migratepages 1000 all 0 && \
 taskset -acp 0-7 1000
 # Worker 1 Key threads
-taskset -cp 8-15 1002 && \
-taskset -cp 16-23 1003
+taskset -cp 8-15 1000 && \
+taskset -cp 16-23 1002 && \
+taskset -cp 24-31 1003
 
 # Worker 2
 migratepages 2000 all 1 && \
-taskset -acp 24-31 2000
+taskset -acp 32-39 2000
 # Worker 2 Key threads
-taskset -cp 32-39 2002 && \
-taskset -cp 40-47 2003
+taskset -cp 40-47 2000 && \
+taskset -cp 48-55 2002 && \
+taskset -cp 58-63 2003
  
 # Others
 migratepages 3000 all 2-7 && \
-taskset -acp 48-191 3000
+taskset -acp 64-255 3000
 ```
 **NOTE**: 
   - NEVER Create new conventions in your affinity strategy
@@ -148,7 +149,6 @@ taskset -acp 48-191 3000
 
 - If `bindcore.sh` already exists, remove the old one.
 - Output the commands to a file named `bindcore.sh` UNDER the `tmp/` of SKILL DIRECTORY. 
-
 ---
 
 ### Phase 5: Affinity Implementation

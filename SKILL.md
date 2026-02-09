@@ -25,19 +25,13 @@ NPU hardware, vllm-ascend inference workloads, Linux systems
 
 ### Phase 1: Key Process/Thread Discovery
 
+You can discover the key process/threads during `topology-perception-and-bottleneck-discovery` (**please check if you HAVE such a skill**)
+
+***MUST**:utilize ` topology-perception-and-bottleneck-discovery`
 
 If already have key PIDs/TIDs, **skip to Phase 2**.
 
-1. Use **WebFetch** to consult vllm-ascend (`https://docs.vllm.ai/en/latest/design/arch_overview/#class-hierarchy`), vllm (`https://docs.vllm.ai/en/latest/`), and other relevant sources to identify all key processes/threads in the associated process groups and their respective roles.
-2. Identify currently active inference process groups.
-```sh
-npu-smi info
-```
-Locate parent process groups and enumerate all threads within those groups. **Always use `grep` to filter for critical threads** to prevent overly verbose output:
-```
-ps -T -p <pid> -o pid,tid,comm | grep xxx
-```
-3. Record the most important threads (top 20–30) in the following table:
+Record the most important threads (top 20–30) in the following table:
 
 | PID/TID | Name | Role | Key Function |
 |---------|------|------|--------------|
@@ -46,20 +40,13 @@ ps -T -p <pid> -o pid,tid,comm | grep xxx
 
 ---
 
+
 ### Phase 2: System Information Collection
 
-**Actions:**
-1. **Apply synthetic load to maintain service pressure:** Run `scripts/benchmark.sh` **20 seconds before system information collection** (execute in background to ensure active workload persists during collection). Wait ~20 seconds before collecting.
-2. **Run collection script:** Invoke `scripts/collect_system_info.py <tid> [tid ...] --md` to collect system information and summarize results in structured form.
-3. **Verify sufficiency of key data:** Ensure the output includes the following information:
-    - NPU topology
-    - CPU topology
-    - Current PID–NPU mapping
-    - CPU affinity status
-    - Process memory distribution
-    - Cache usage
 
-If sufficient, **avoid extra tooling**; if insufficient, **supplement with additional tools** to gather what is required.
+**Input:** Key process/thread list from Phase 1 (at minimum, all target **tids** to collect).
+
+**Actions:**: execute `topology-perception-and-bottleneck-discovery` to collect information
 
 ---
 
@@ -154,9 +141,9 @@ taskset -acp 48-191 3000
 ### Phase 5: Affinity Implementation
 
 **Actions:**
-1. Run `scripts/benchmark.sh`, record the benchmark performance before optimization.
-2. Execute `tmp/bindcore.sh`, do affnity implementation. Verify with `taskset -p <pid>` or check `/proc/<pid>/status` fields `Cpus_allowed`/`Mems_allowed` to confirm conformance to strategy.
-3. Run `scripts/benchmark.sh`, record the benchmark performance after optimization.
+1. Run `scripts/benchmark.sh` silently, record the benchmark performance before optimization.
+2. Execute `tmp/bindcore.sh` silently, do affnity implementation. Verify with `taskset -p <pid>` or check `/proc/<pid>/status` fields `Cpus_allowed`/`Mems_allowed` to confirm conformance to strategy.
+3. Run `scripts/benchmark.sh` silently, record the benchmark performance after optimization.
 
 **Output:** The affinity performance.
 

@@ -73,16 +73,6 @@ vmstat 1 10
 | cs | 上下文切换数/秒 | 实测 > 10 万/秒需关注 |
 | wa | IO 等待百分比 | 同 top 解读 |
 
-## 4. dstat — 综合实时监控（可选）
-
-```bash
-dstat -tcmsdnl --top-cpu --top-io 5
-```
-
-- `-t` 时间戳 | `-c` CPU | `-m` 内存 | `-s` swap | `-d` 磁盘 | `-n` 网络 | `-l` load average
-- `--top-cpu`：CPU 占用最高进程；`--top-io`：IO 最高进程
-
-若未安装可跳过，uptime + vmstat + top 多次已能完成 60 秒概览。
 
 ## 输出结论模板
 

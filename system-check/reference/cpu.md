@@ -15,12 +15,10 @@ mpstat -P ALL 1 5
 
 ## 2.3.2 pidstat — 定位 CPU 占用进程
 
+先根据pidstat 筛选高CPU应用，记录PID。然后查看**指定PID**的CPU使用。
 ```bash
-# 每秒采样，显示 CPU 使用率
-pidstat -u 1 5
-
-# 只看 CPU 使用率 > 10% 的进程
-pidstat -u 1 5 | awk 'NR<=3 || $8>10'
+# 只看 CPU 使用率 > 50% 的进程
+pidstat -u 1 5 | awk 'NR<=3 || $8>50'
 
 # 查看指定进程的线程级 CPU 使用
 pidstat -u -t -p <PID> 1 5
@@ -29,21 +27,11 @@ pidstat -u -t -p <PID> 1 5
 ## 2.3.3 perf top — 实时查看 CPU 热点函数
 
 ```bash
-# 实时查看系统级 CPU 热点
-perf top
-
 # 只看指定进程
 perf top -p <PID>
 
 # 只看用户态函数
 perf top -p <PID> --no-children -U
-```
-
-**权限**：perf top 默认需要 root。普通用户可调整（生产建议设为 1）：
-```bash
-echo 1 > /proc/sys/kernel/perf_event_paranoid
-echo 'kernel.perf_event_paranoid = 1' >> /etc/sysctl.d/99-perf.conf
-sysctl -p /etc/sysctl.d/99-perf.conf
 ```
 
 ## 2.3.4 perf record + perf report — 采样分析
@@ -53,24 +41,17 @@ sysctl -p /etc/sysctl.d/99-perf.conf
 perf record -p <PID> -g -- sleep 30
 
 # 查看报告
-perf report --no-children --sort comm,dso,symbol
-
-# 生成火焰图（需 FlameGraph）
-perf script | /opt/FlameGraph/stackcollapse-perf.pl | /opt/FlameGraph/flamegraph.pl > cpu_flame.svg
+perf report --no-children --sort comm,dso,symbol ｜ head 50
 ```
-
-火焰图安装：`git clone https://github.com/brendangregg/FlameGraph.git /opt/FlameGraph`  
-解读：横轴为采样比例，纵轴为调用栈；重点看「平顶」函数即 CPU 热点。
 
 ## 2.3.5 上下文切换分析
 
+先筛选上下文切换高的进程（如cswch/s > 1000），再针对**指定PID**持续追踪
 ```bash
-# 系统级
-vmstat 1 | awk '{print $12, $13}'
-
-# 进程级
-pidstat -w 1 5
+# 针对指定进程PID
+pidstat -w -p <PID> 1 5
 ```
+
 
 - cswch/s：自愿上下文切换（IO 等待等）
 - nvcswch/s：非自愿上下文切换（时间片用完被抢占）  

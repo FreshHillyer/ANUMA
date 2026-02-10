@@ -37,32 +37,15 @@ flowchart LR
 ```
 
 1. **第一步：60 秒快速诊断**  
-   执行 uptime → top 多次（避免单次）→ vmstat 1 10 → 可选 dstat。根据多屏趋势判断瓶颈方向。  
    详细命令与解读见 [reference/overview.md](reference/overview.md)。
 
 2. **第二步：按瓶颈深入**  
-   - **CPU**（us+sy 高、wa 低、r 大）→ [reference/cpu.md](reference/cpu.md)  
-   - **内存**（swap 增长、available 低、OOM）→ [reference/memory.md](reference/memory.md)  
-   - **磁盘 IO**（%wa 高、vmstat b 列持续 >0、IO 超时）→ [reference/disk.md](reference/disk.md)  
-   - **网络**（超时、丢包、带宽打满）→ [reference/network.md](reference/network.md)
+   - **CPU**（us+sy 高、wa 低、r 大）→ 详细命令[reference/cpu.md](reference/cpu.md)  
+   - **内存**（swap 增长、available 低、OOM）→ 详细命令[reference/memory.md](reference/memory.md)  
+   - **磁盘 IO**（%wa 高、vmstat b 列持续 >0、IO 超时）→ 详细命令[reference/disk.md](reference/disk.md)  
+   - **网络**（超时、丢包、带宽打满）→ 详细命令[reference/network.md](reference/network.md)
 
----
-
-## 输出结论模板
-
-### 60 秒概览结论
-
-结论需基于 60 秒内多次/多屏采样，而非单次瞬时值。
-
-```markdown
-## 60 秒概览结论
-- **负载趋势**：上升 / 下降 / 平稳（uptime 1/5/15min）
-- **疑似瓶颈**：CPU / IO / 内存 / 网络（结合 top 多屏、vmstat 多屏是否持续异常）
-```
-
-### 深入排查结论
-
-完成某一维度深入后，可简要写出：根因（如某进程/某配置）、证据（关键命令输出）、已做/建议操作（如调参、加索引、错峰）。
+  **必须按照reference**里面的步骤执行。
 
 ---
 

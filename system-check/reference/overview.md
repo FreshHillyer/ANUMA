@@ -92,5 +92,4 @@ dstat -tcmsdnl --top-cpu --top-io 5
 ## 60 秒概览结论
 - **负载趋势**：上升 / 下降 / 平稳（uptime 1/5/15min）
 - **疑似瓶颈**：CPU / IO / 内存 / 其他（结合 top 多屏、vmstat 多屏是否持续异常）
-- **需跟进**：如 zombie、高 wa、高 cs、swap 使用等
 ```

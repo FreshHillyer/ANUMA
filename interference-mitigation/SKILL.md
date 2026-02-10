@@ -40,22 +40,36 @@ If already have key PIDs/TIDs, **skip to Phase 2**. If not, identify the inferen
    nohup bash scripts/benchmark.sh &
    ```
    Wait ~20 seconds before collecting.
-2. **Key process system info:** Run the local collector `scripts/collect_system_info.py <tid> [tid ...] --md`
-3. **Interference candidates and pressure:** Run the interference collector. It outputs **resource pressure** (loadavg, n_cpus, load_per_core, numa_memory used_pct per node, optional cpu_idle) and **candidates**. Use `--top N` (e.g. `--top 30`) to limit to top N processes by %cpu. Pass key process PIDs from Phase 1 as `--exclude-pid pid1,pid2,...`.
+2. **Key process system info:** Run the local collector `scripts/collect_system_info.py <tid> [tid ...] --md`. From the output, **record key thread CPU locations** (`task_current_cpu` / `psr`) and **key thread NUMA locations** (from `lscpu` NUMA-CPU mapping: which node each key CPU belongs to).
+3. **Interference candidates and pressure:** Run the interference collector. Pass key **TIDs** so it can report pressure on key CPUs/NUMA. It outputs **resource pressure** (loadavg, n_cpus, load_per_core, **key_cpus**, **key_numa_nodes**, **per_cpu_util** when available, numa_memory used_pct per node, optional cpu_idle) and **candidates**. Use `--top N` (e.g. `--top 30`) to limit to top N processes by %cpu. Pass key process PIDs as `--exclude-pid` and key TIDs as `--key-tid` for key-CPU/key-NUMA pressure.
    ```sh
-   python3 scripts/collect_interference.py --exclude-pid <key_pid1>,<key_pid2>,... --top 30 --md
+   python3 scripts/collect_system_info.py <key_tid1> <key_tid2> ... --md
+   python3 scripts/collect_interference.py --exclude-pid <key_pid1>,<key_pid2>,... --key-tid <key_tid1>,<key_tid2>,... --top 30 --md
    ```
+   **Important:** If `--key-tid` is not passed, manually note from Phase 2 output which CPUs and NUMA nodes the key threads run on — identification in Phase 3 must use these.
 
 ---
 
 ## Phase 3: Interference Source Identification and Classification
 
-**Pressure-first rule:** Do **not** treat a candidate as an interferer solely because it shares the same CPU/NUMA as key processes. Use the **resource pressure** from Phase 2 (loadavg, load_per_core, numa_memory used_pct, cpu_idle) to decide:
+**Pressure-first rule:** Do **not** treat a candidate as an interferer solely because it shares the same CPU/NUMA as key processes. Use **resource pressure** to decide — but pressure must be evaluated **where it matters**: on the CPUs and NUMA nodes where key threads run, not only system-wide averages.
 
-- **Only tag as interferer when there is actual resource pressure.** If NUMA memory pressure (used_pct) on the node is low, CPU pressure (load_per_core or low idle) is low, or bandwidth pressure is low, sharing that resource has little impact — do **not** tag as interferer or downgrade severity.
-- **High pressure** examples: NUMA node used_pct high (e.g. >70–80%); load_per_core_1m high (e.g. >0.8); cpu avg idle low (e.g. <20%); or evidence of bandwidth contention. In those cases, candidates that share the same NUMA/CPU with key processes can be tagged as interferers.
+**Key-CPU / Key-NUMA perspective (do not be masked by averages):**
 
-For detailed type definitions and mitigation options, see [reference/interference_types.md](reference/interference_types.md).
+- **System-wide or average pressure can hide severe interference.** Example: only the CPU(s) where the inference thread runs are under heavy load; overall loadavg and load_per_core_1m stay low because other cores are idle. That is still serious CPU interference for the key thread.
+- **Always consider pressure local to key threads:**
+  - **Key CPUs:** The CPU(s) where key threads currently run (from Phase 2 `task_current_cpu` / `psr`). Check whether candidates run on the same CPU (`psr` equal to a key CPU) or have overlapping `Cpus_allowed` with key cores, and whether **that/those key CPU(s)** show high utilization (e.g. from `per_cpu_util` or from candidates’ combined %cpu on that core). High contention on the key CPU alone is enough to tag CPU interferers, even when load_per_core_1m or avg_idle is “fine”.
+  - **Key NUMA nodes:** The NUMA node(s) that contain the key CPUs (from `lscpu` NUMA-CPU mapping). Check NUMA memory pressure (`used_pct`) and bandwidth on **those nodes**; candidates sharing the same node with high memory/bandwidth use can be interferers even if other nodes are idle.
+
+**Rules:**
+
+- **Only tag as interferer when there is actual resource pressure** — but pressure is evaluated on **key CPUs and key NUMA nodes** first. If the key node’s used_pct is low and the key CPU(s) have no competing high-%cpu processes, then sharing has little impact; do not tag or downgrade severity.
+- **High pressure on key resources** (any of the following) → tag interferers that share that resource:
+  - Key NUMA node(s): used_pct high (e.g. >70–80%), or candidate with high memory/bandwidth on that node.
+  - Key CPU(s): load or utilization on **that CPU** high (e.g. from per_cpu_util, or multiple processes with same psr and high %cpu); or candidate has same `psr` as key thread and non-trivial %cpu or high nonvoluntary_ctxt_switches.
+- **Do not let “low system average” override local evidence:** If system load_per_core_1m or cpu avg idle looks relaxed but key thread’s CPU or NUMA node is under pressure, treat it as high severity for that key resource.
+
+For detailed type definitions (including localized CPU pressure) and mitigation options, see [reference/interference_types.md](reference/interference_types.md).
 
 **Output:** Interference source report:
 

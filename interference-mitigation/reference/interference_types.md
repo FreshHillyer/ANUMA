@@ -8,10 +8,17 @@ This document defines interference types, identification criteria, and mitigatio
 
 **Definition:** Competition for scheduling time on the same physical core or set of CPUs with key processes, resulting in insufficient CPU allocation for critical workloads.
 
+**Localized CPU pressure (key core) — do not rely on system averages:**
+
+- **Average CPU pressure (e.g. loadavg/n_cpus, system-wide %idle) can mask severe interference.** If only the CPU(s) where the key inference thread runs are under heavy load while the rest of the system is idle, system-wide load_per_core and avg_idle may still look “low” — but the key thread suffers real contention.
+- **Always identify the key thread’s CPU(s):** From key process/thread info (e.g. `task_current_cpu`, `psr` in collect_system_info / collect_interference output). Pressure on **those specific CPUs** is what matters for CPU interference.
+- **Evidence of interference on the key CPU:** Candidates with the same `psr` as the key thread, or with `Cpus_allowed` overlapping the key CPU(s), and with non-trivial %cpu or high nonvoluntary context switches. If per-CPU utilization is available, high utilization on the key CPU itself is strong evidence even when system average is low.
+
 **Identification Criteria:**
 - The candidate process shares the same `psr` (currently running CPU) or has overlapping `Cpus_allowed` with the key process.
 - The candidate process reports high `%cpu` usage.
 - The candidate shows a high number of **nonvoluntary context switches** (`nonvoluntary_ctxt_switches` in `/proc/<pid>/status`), indicating frequent preemption, which can introduce scheduling jitter when competing on the same core.
+- **Key-CPU check:** Key thread’s current CPU(s) are known; candidate runs on or is allowed on those CPU(s). Treat as interferer when the key CPU is under real contention (e.g. multiple runnable threads on that core, or per-CPU util high on that core), even if system-wide load or idle looks benign.
 
 **Mitigation Strategies:**
 - **Migration:** Use `taskset -cp <remote_core_list> <interferer_pid>` to bind the interfering process to cores distant from the key process (e.g., if the key process is on CPUs 60–70, migrate interference to CPUs 50–59).

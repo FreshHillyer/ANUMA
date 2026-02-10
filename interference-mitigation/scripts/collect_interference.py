@@ -2,8 +2,8 @@
 """
 Collect interference candidates and resource pressure (NUMA memory, CPU load, etc.).
 Only when pressure is high does sharing CPU/NUMA with key processes cause real interference.
-Output: pressure (loadavg, numa_memory per node, n_cpus) + candidates (PID, comm, %cpu, cpus_allowed, mems_allowed, io).
-Usage: python3 collect_interference.py [--exclude-pid pid,...] [--md] [--top N]
+Output: pressure (loadavg, numa_memory per node, n_cpus, key_cpus, key_numa_nodes, per_cpu_util) + candidates.
+Usage: python3 collect_interference.py [--exclude-pid pid,...] [--key-tid tid,...] [--md] [--top N]
 """
 import argparse
 import json
@@ -11,7 +11,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import Optional, List, Set
 
 
 def run_cmd(cmd, timeout=10):
@@ -205,8 +205,77 @@ def get_cpu_idle_mpstat():
     return None
 
 
-def collect_pressure():
-    """Collect NUMA memory pressure, CPU load, n_cpus. Used to decide if sharing actually causes interference."""
+def get_key_thread_cpus(key_tids: List[int]) -> Set[int]:
+    """Get current CPU for each key thread from /proc/<tid>/stat (field 39 = processor)."""
+    cpus = set()
+    for tid in key_tids:
+        p = Path(f"/proc/{tid}/stat")
+        if not p.exists():
+            continue
+        try:
+            raw = p.read_text().strip()
+            # comm is (parentheses); rest follows. Field 39 (1-based) = index 38 after ') '
+            r = raw.rfind(")")
+            if r == -1:
+                continue
+            rest = raw[r + 2 :].split()
+            if len(rest) > 38 and rest[38].isdigit():
+                cpus.add(int(rest[38]))
+        except (OSError, ValueError):
+            continue
+    return cpus
+
+
+def get_numa_node_for_cpu(cpu: int) -> Optional[int]:
+    """Read /sys/devices/system/cpu/cpu<N>/node_id. Returns None if not found."""
+    path = Path(f"/sys/devices/system/cpu/cpu{cpu}/node_id")
+    if not path.exists():
+        return None
+    try:
+        return int(path.read_text().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def get_key_numa_nodes(key_cpus: Set[int]) -> Set[int]:
+    """Map key CPUs to their NUMA node IDs."""
+    nodes = set()
+    for c in key_cpus:
+        n = get_numa_node_for_cpu(c)
+        if n is not None:
+            nodes.add(n)
+    return nodes
+
+
+def get_per_cpu_util_mpstat():
+    """Per-CPU %idle from mpstat -P ALL 1 1. Returns { cpu_id: %idle }; 100-idle = util. Low idle on a core = pressure on that core."""
+    out, _, ok = run_cmd(["mpstat", "-P", "ALL", "1", "1"], timeout=8)
+    if not ok or not out:
+        return None
+    result = {}
+    for line in out.splitlines():
+        if not line.strip().startswith("Average:"):
+            continue
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        # Second column is CPU: "all" or number
+        cpu_str = parts[1].strip()
+        if cpu_str == "all":
+            continue
+        if not cpu_str.isdigit():
+            continue
+        cpu_id = int(cpu_str)
+        try:
+            idle = float(parts[-1].replace(",", "."))
+            result[cpu_id] = round(idle, 2)
+        except (ValueError, IndexError):
+            continue
+    return result if result else None
+
+
+def collect_pressure(key_tids: Optional[List[int]] = None):
+    """Collect NUMA memory pressure, CPU load, n_cpus. If key_tids given, add key_cpus, key_numa_nodes, per_cpu_util."""
     pressure = {}
     loadavg = get_loadavg()
     if loadavg:
@@ -215,7 +284,7 @@ def collect_pressure():
     if n_cpus is not None:
         pressure["n_cpus"] = n_cpus
         if loadavg:
-            # load per core: if > ~0.8, CPU is under pressure
+            # load per core: if > ~0.8, CPU is under pressure (system-wide average — do not rely on this alone for key CPUs)
             pressure["load_per_core_1m"] = round(loadavg["load_1m"] / n_cpus, 3)
     numa_mem = get_numa_memory_pressure()
     if numa_mem:
@@ -223,6 +292,20 @@ def collect_pressure():
     mpstat_idle = get_cpu_idle_mpstat()
     if mpstat_idle:
         pressure["cpu_idle"] = mpstat_idle
+
+    if key_tids:
+        key_cpus = get_key_thread_cpus(key_tids)
+        if key_cpus:
+            pressure["key_cpus"] = sorted(key_cpus)
+            key_numa = get_key_numa_nodes(key_cpus)
+            if key_numa:
+                pressure["key_numa_nodes"] = sorted(key_numa)
+        per_cpu = get_per_cpu_util_mpstat()
+        if per_cpu is not None:
+            pressure["per_cpu_idle_pct"] = {k: per_cpu[k] for k in sorted(per_cpu.keys())}
+            if key_cpus:
+                pressure["key_cpu_idle_pct"] = {c: per_cpu.get(c) for c in sorted(key_cpus) if c in per_cpu}
+
     return pressure
 
 
@@ -269,13 +352,33 @@ def to_md(pressure, candidates):
         if pressure.get("n_cpus"):
             lines.append(f"- n_cpus: {pressure['n_cpus']}")
         if pressure.get("load_per_core_1m") is not None:
-            lines.append(f"- load_per_core (1m): {pressure['load_per_core_1m']} (e.g. >0.8 = CPU pressure)")
+            lines.append(f"- load_per_core (1m): {pressure['load_per_core_1m']} (system **average** — do not rely alone; check key CPUs below)")
         if pressure.get("cpu_idle"):
-            lines.append(f"- cpu avg idle %: {pressure['cpu_idle'].get('avg_idle_pct')} (low = CPU pressure)")
+            lines.append(f"- cpu avg idle %: {pressure['cpu_idle'].get('avg_idle_pct')} (system-wide; key-CPU pressure may differ)")
+        if pressure.get("key_cpus") is not None:
+            lines.append(f"- **key_cpus** (where key threads run): {pressure['key_cpus']}")
+        if pressure.get("key_numa_nodes") is not None:
+            lines.append(f"- **key_numa_nodes**: {pressure['key_numa_nodes']}")
+        if pressure.get("key_cpu_idle_pct"):
+            lines.append("- **key CPU idle %** (low = pressure on key thread's core — serious even if system avg is idle):")
+            for cpu, idle in sorted(pressure["key_cpu_idle_pct"].items()):
+                if idle is not None:
+                    util = round(100 - idle, 1)
+                    lines.append(f"  - CPU {cpu}: idle={idle}% → util≈{util}%")
+        elif pressure.get("per_cpu_idle_pct") and pressure.get("key_cpus"):
+            lines.append("- **key CPU idle %** (from per_cpu_idle_pct):")
+            for c in pressure["key_cpus"]:
+                idle = pressure["per_cpu_idle_pct"].get(c)
+                if idle is not None:
+                    lines.append(f"  - CPU {c}: idle={idle}%")
         if pressure.get("numa_memory"):
-            lines.append("- numa_memory (used_pct per node; high = memory/bandwidth pressure):")
+            lines.append("- numa_memory (used_pct per node; high on **key_numa_nodes** = memory/bandwidth pressure for key threads):")
+            key_nodes = set(pressure.get("key_numa_nodes") or [])
             for node, v in sorted(pressure["numa_memory"].items()):
-                lines.append(f"  - {node}: used_pct={v['used_pct']}%, used_kb={v['used_kb']}")
+                m = re.search(r"\d+", node)
+                node_id = int(m.group()) if m else -1
+                mark = " ← key" if node_id in key_nodes else ""
+                lines.append(f"  - {node}: used_pct={v['used_pct']}%, used_kb={v['used_kb']}{mark}")
         lines.append("")
     if not candidates:
         lines.append("No candidate processes.")
@@ -295,6 +398,7 @@ def to_md(pressure, candidates):
 def main():
     ap = argparse.ArgumentParser(description="Collect resource pressure (NUMA/CPU) and interference candidate processes.")
     ap.add_argument("--exclude-pid", type=str, default="", help="Comma-separated PIDs to exclude (e.g. key inference PIDs).")
+    ap.add_argument("--key-tid", type=str, default="", help="Comma-separated key thread TIDs; report key_cpus, key_numa_nodes, per_cpu/key_cpu idle.")
     ap.add_argument("--md", action="store_true", help="Output Markdown table instead of JSON.")
     ap.add_argument("--top", type=int, default=None, help="Only output top N processes by %%cpu (default: all).")
     ap.add_argument("--no-io", action="store_true", help="Do not read /proc/<pid>/io (faster).")
@@ -307,7 +411,14 @@ def main():
             if s.isdigit():
                 exclude.add(int(s))
 
-    pressure = collect_pressure()
+    key_tids = []
+    if args.key_tid:
+        for s in args.key_tid.split(","):
+            s = s.strip()
+            if s.isdigit():
+                key_tids.append(int(s))
+
+    pressure = collect_pressure(key_tids=key_tids if key_tids else None)
     candidates = collect_candidates(exclude_pids=exclude, top_n=args.top, include_io=not args.no_io)
 
     if args.md:

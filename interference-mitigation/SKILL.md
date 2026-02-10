@@ -76,12 +76,6 @@ For detailed type definitions (including localized CPU pressure) and mitigation 
 ```markdown
 ## Interference Summary
 (Brief summary by type: CPU, Cache, Network, HCCS, I/O, NUMA remote.)
-
-## Interference Source List
-| PID | Comm | Interference Type(s) | Evidence / Severity |
-|-----|------|---------------------|----------------------|
-| ... | ...  | CPU, Cache           | same psr, high %cpu |
-| ... | ...  | Network              | high net traffic    |
 ```
 
 ---
@@ -98,6 +92,27 @@ For detailed type definitions (including localized CPU pressure) and mitigation 
 - If `tmp/mitigate_interference.sh` already exists, remove the old one.
 - Output the commands to a file named `mitigate_interference.sh` UNDER the `tmp/` of SKILL DIRECTORY. 
 
+**Example:** 假设节点1（CPU 24-47）是空闲的，节点4上存在干扰进程
+
+```sh
+INTERFERER_NODE4="pid1 pid2 pid3"  # 替换为节点4的实际进程ID
+
+# 阶段1：将节点4的干扰进程迁移到节点1（CPU 24-47）
+for pid in $INTERFERER_NODE4; do
+    if [ -d "/proc/$pid" ]; then
+        taskset -cp 24-47 "$pid" > /dev/null 2>&1
+        migratepages "$pid" 4 1 > /dev/null 2>&1
+    fi
+done
+# 阶段2：为所有迁移的进程调整优先级
+ALL_INTERFERERS="$INTERFERER_NODE4 $INTERFERER_NODE5"
+for pid in $ALL_INTERFERERS; do
+    if [ -d "/proc/$pid" ]; then
+        renice -n 15 -p "$pid" > /dev/null 2>&1
+        ionice -c 3 -p "$pid" > /dev/null 2>&1
+    fi
+done
+```
 ---
 
 ## Phase 5: Implementation and Verification

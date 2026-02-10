@@ -1,0 +1,67 @@
+{
+    "tmp_dir": "tmp/",
+    "sniffer_config": {
+        "socket_sniffer": {
+            "socket_sniffer_binary_path": null,
+            "msg_style": "csv",
+            "monitor_report_maximum_interval_by_second": 2.0,
+            "data_file_path": "anansi.socket_sniffer.csv",
+            "maximum_log_file_size_in_mb": 100,
+            "maximum_rotation_cnt": 3,
+            "maximum_dataframe_size_in_seconds": 30,
+            "entry_buffer_size": 20000
+        },
+        "npu_sniffer": {
+            "refresh_interval_by_second": 30.0
+        },
+        "cpu_sniffer": {
+            "cache_miss_monitor_binary_path": null,
+            "cpu_sched_monitor_binary_path": null,
+            "msg_style": "csv",
+            "monitor_report_maximum_interval_by_second": 2.0,
+            "cache_data_file_path": "anansi.cache_miss.csv",
+            "sched_data_file_path": "anansi.sched_monitor.csv",
+            "maximum_log_file_size_in_mb": 100,
+            "maximum_rotation_cnt": 3,
+            "maximum_dataframe_size_in_seconds": 30,
+            "entry_buffer_size": 20000
+        }
+    },
+    "collector_config": {
+        "start_nodes": [],
+        "disabled_collectors": ["ContainerCollector", "SocketCollector", "SharedMemoryCollector"],
+        "remote_slaves": [
+            {
+                "slave_addr": {
+                    "host": "127.0.0.1",
+                    "port": -1
+                },
+                "query_interval_by_second": 10.0
+            }
+        ],
+        "seed_graph_collectors": [
+            "NPUCollector",
+            "RemoteCollector",
+            "NumaCollector"
+        ],
+        "socket_collector_config": {
+            "enable_thread_node": true,
+            "min_thread_packet_threshold": 10,
+            "enable_filter": true,
+            "filter_conn_packet_cnt": 5,
+            "filter_conn_data_size": 240
+        },
+        "numa_collector_config": {
+            "enable_thread_node": true,
+            "min_thread_ctxt_switch_pct_thresh": 0.01,
+            "min_thread_cpu_pct_thresh": 0.01
+        }
+    },
+    "server_config": {
+        "server_addr": {
+            "host": "0.0.0.0",
+            "port": 18090
+        },
+        "preferred_backend": null
+    }
+}

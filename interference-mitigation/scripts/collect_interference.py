@@ -219,8 +219,8 @@ def get_key_thread_cpus(key_tids: List[int]) -> Set[int]:
             if r == -1:
                 continue
             rest = raw[r + 2 :].split()
-            if len(rest) > 38 and rest[38].isdigit():
-                cpus.add(int(rest[38]))
+            if len(rest) > 36 and rest[36].isdigit():
+                cpus.add(int(rest[36]))
         except (OSError, ValueError):
             continue
     return cpus

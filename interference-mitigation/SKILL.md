@@ -40,21 +40,16 @@ bash scripts/check_setup_and_run_profile.sh
 ## Phase 2: System Information and Interference Candidate Collection
 
 1. **Locate key process/thread from topology_graph**: Read `topology_graph.txt`, locate the key process/thread <key_pid> related with LLM inference.
-2. **Apply synthetic load to maintain service pressure:** Run `scripts/benchmark.sh` **20 seconds before system information collection**. To ensure `scripts/benchmark.sh` keeps running enven if the terminal is closed, use `nohup` to launch the workload.
-   ```sh
-   nohup bash scripts/benchmark.sh &
-   ```
-   Wait ~20 seconds before collecting.
-3. **Interference candidates and pressure:** Run the interference collector. Pass key **TIDs** so it can report pressure on key CPUs/NUMA. It outputs **resource pressure** (loadavg, n_cpus, load_per_core, **key_cpus**, **key_numa_nodes**, **per_cpu_util** when available, numa_memory used_pct per node, optional cpu_idle) and **candidates**. Use `--top N` (e.g. `--top 30`) to limit to top N processes by %cpu. Pass key process PIDs as `--exclude-pid` and key TIDs as `--key-tid` for key-CPU/key-NUMA pressure.
-   ```sh
-   python3 scripts/collect_interference.py --exclude-pid <key_pid1>,<key_pid2>,... --top 20 --md
-   ```
+2. **Find Interference process**: Identify potential interference by searching for processes running on critical CPUs.
+  If want find processes running on key CPUs, run ps. **Note**: use `head -20` to reduce output length.
+  ```sh
+  ps -eo pid,tid,psr,pcpu,comm | awk '$3~/^(<cpu>)$/' | sort -k3 | head -20
+  ```
 
-Note: If need supplement CPU information, run
+  Note: If need supplement CPU information, run:
   ```sh
   mpstat -P <CPU> 1 1
   ```
-
 ---
 
 ## Phase 3: Interference Source Identification and Classification
@@ -99,19 +94,18 @@ For detailed type definitions (including localized CPU pressure) and mitigation 
 - If `tmp/mitigate_interference.sh` already exists, remove the old one.
 - Output the commands to a file named `mitigate_interference.sh` UNDER the `tmp/` of SKILL DIRECTORY. 
 
-**Example:** 假设节点1（CPU 24-47）是空闲的，节点4上存在干扰进程
+**Example:** Assume node 1 (CPU 24-47) is idle, and there is a disruptive process on node 4. Phase 1: Migrate the disruptive process from node 4 to node 1 (CPU 24-47). Phase 2: Adjust the priority of all migrated processes.
 
 ```sh
-INTERFERER_NODE4="pid1 pid2 pid3"  # 替换为节点4的实际进程ID
+INTERFERER_NODE4="pid1 pid2 pid3"  # replace
 
-# 阶段1：将节点4的干扰进程迁移到节点1（CPU 24-47）
 for pid in $INTERFERER_NODE4; do
     if [ -d "/proc/$pid" ]; then
         taskset -cp 24-47 "$pid" > /dev/null 2>&1
         migratepages "$pid" 4 1 > /dev/null 2>&1
     fi
 done
-# 阶段2：为所有迁移的进程调整优先级
+
 ALL_INTERFERERS="$INTERFERER_NODE4 $INTERFERER_NODE5"
 for pid in $ALL_INTERFERERS; do
     if [ -d "/proc/$pid" ]; then

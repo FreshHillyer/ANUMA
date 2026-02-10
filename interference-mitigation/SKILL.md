@@ -35,7 +35,11 @@ If already have key PIDs/TIDs, **skip to Phase 2**. If not, identify the inferen
 
 ## Phase 2: System Information and Interference Candidate Collection
 
-1. **Apply synthetic load to maintain service pressure:** Run `scripts/benchmark.sh` silently **20 seconds before system information collection**. Wait ~20 seconds before collecting.
+1. **Apply synthetic load to maintain service pressure:** Run `scripts/benchmark.sh` **20 seconds before system information collection**. To ensure `scripts/benchmark.sh` keeps running enven if the terminal is closed, use `nohup` to launch the workload.
+   ```sh
+   nohup bash scripts/benchmark.sh &
+   ```
+   Wait ~20 seconds before collecting.
 2. **Key process system info:** Run the local collector `scripts/collect_system_info.py <tid> [tid ...] --md`
 3. **Interference candidates and pressure:** Run the interference collector. It outputs **resource pressure** (loadavg, n_cpus, load_per_core, numa_memory used_pct per node, optional cpu_idle) and **candidates**. Use `--top N` (e.g. `--top 30`) to limit to top N processes by %cpu. Pass key process PIDs from Phase 1 as `--exclude-pid pid1,pid2,...`.
    ```sh

@@ -11,42 +11,49 @@ This skill identifies **interference source** processes/threads that compete wit
 
 **Workflow:** Key Process Discovery → System & Interference Data Collection → Interference Source Identification → Mitigation Strategy Generation → Implementation & Verification.
 
+- As soon as loading this skill, you SHALL:
+  - **Use concise language and avoid lengthy sentences**.
+  - **Present information in a structured format (e.g., bullet points or numbered lists).**
+  - **Convey only one core idea per point.**
+  - **Omit unnecessary explanations unless essential.**
+  - **NEVER use subjects like "I", "we", "you" in the output.**
+
 ---
 
-## Phase 1: Key Process/Thread Discovery
 
-If already have key PIDs/TIDs, **skip to Phase 2**. If not, identify the inference process group and key PIDs/TIDs.
 
-1. Use **WebFetch** for vllm-ascend/vllm docs if needed. Locate active inference process groups:
-   ```sh
-   npu-smi info
-   ```
-2. Enumerate key threads (filter with grep to avoid verbose output):
-   ```sh
-   ps -T -p <pid> -o pid,tid,comm | grep xxx
-   ```
-3. Record key processes/threads in a table:
+### Phase 1: Topology and Performance Profiling
 
-| PID/TID | Name | Role | Key Function |
-|---------|------|------|--------------|
-| ...     | ...  | ...  | ...          |
+**Inputs**:
+- Bash script: `scripts/check_setup_and_run_profile.sh`
+
+**Action**: Collect topology and performance statistics in one-shot mode with the script *Under the skill directory*:
+```bash
+bash scripts/check_setup_and_run_profile.sh
+```
+
+**Output**:
+-  `topology_graph.txt` (recommended): human-readable text describing the topology and performance statistics (utilized in the next step)
 
 ---
 
 ## Phase 2: System Information and Interference Candidate Collection
 
-1. **Apply synthetic load to maintain service pressure:** Run `scripts/benchmark.sh` **20 seconds before system information collection**. To ensure `scripts/benchmark.sh` keeps running enven if the terminal is closed, use `nohup` to launch the workload.
+1. **Locate key process/thread from topology_graph**: Read `topology_graph.txt`, locate the key process/thread <key_pid> related with LLM inference.
+2. **Apply synthetic load to maintain service pressure:** Run `scripts/benchmark.sh` **20 seconds before system information collection**. To ensure `scripts/benchmark.sh` keeps running enven if the terminal is closed, use `nohup` to launch the workload.
    ```sh
    nohup bash scripts/benchmark.sh &
    ```
    Wait ~20 seconds before collecting.
-2. **Key process system info:** Run the local collector `scripts/collect_system_info.py <tid> [tid ...] --md`. From the output, **record key thread CPU locations** (`task_current_cpu` / `psr`) and **key thread NUMA locations** (from `lscpu` NUMA-CPU mapping: which node each key CPU belongs to).
 3. **Interference candidates and pressure:** Run the interference collector. Pass key **TIDs** so it can report pressure on key CPUs/NUMA. It outputs **resource pressure** (loadavg, n_cpus, load_per_core, **key_cpus**, **key_numa_nodes**, **per_cpu_util** when available, numa_memory used_pct per node, optional cpu_idle) and **candidates**. Use `--top N` (e.g. `--top 30`) to limit to top N processes by %cpu. Pass key process PIDs as `--exclude-pid` and key TIDs as `--key-tid` for key-CPU/key-NUMA pressure.
    ```sh
-   python3 scripts/collect_system_info.py <key_tid1> <key_tid2> ... --md
-   python3 scripts/collect_interference.py --exclude-pid <key_pid1>,<key_pid2>,... --key-tid <key_tid1>,<key_tid2>,... --top 30 --md
+   python3 scripts/collect_interference.py --exclude-pid <key_pid1>,<key_pid2>,... --top 20 --md
    ```
-   **Important:** If `--key-tid` is not passed, manually note from Phase 2 output which CPUs and NUMA nodes the key threads run on — identification in Phase 3 must use these.
+
+Note: If need supplement CPU information, run
+  ```sh
+  mpstat -P <CPU> 1 1
+  ```
 
 ---
 
